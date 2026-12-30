@@ -1,0 +1,30 @@
+---
+# Knoten hinzufügen oder entfernen.
+# 1. In clusters/<cluster>.yml unter infra/worker.nodes eine Zeile (Name + IP)
+#    ergänzen oder löschen
+# 2. Prüfen:     ansible-playbook scale.yml -e cluster=dev -e scale_mode=plan
+# 3. Ausführen:  ansible-playbook scale.yml -e cluster=dev
+# Entfernt werden genau die Knoten, deren Zeile gelöscht wurde.
+
+- name: Knoten hinzufügen oder entfernen
+  hosts: installer
+  gather_facts: false
+  vars:
+    scale_mode: apply
+  roles:
+    - cluster_config
+    - vault_secrets
+    - tools
+    - node_scale
+
+- name: Load Balancer an neue Knotenliste anpassen
+  hosts: helper
+  become: true
+  gather_facts: false
+  vars:
+    helper_bootstrap_in_lb: false
+    scale_mode: apply
+  roles:
+    - cluster_config
+    - role: helper
+      when: scale_mode == 'apply'

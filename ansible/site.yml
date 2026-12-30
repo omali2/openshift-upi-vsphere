@@ -1,0 +1,58 @@
+---
+# Gesamter Ablauf der UPI-Installation für einen Cluster aus clusters/<name>.yml
+#   ansible-playbook site.yml -e cluster=dev
+# Einzelne Phasen über Tags:
+#   ansible-playbook site.yml -e cluster=dev --tags prereq
+#   ansible-playbook site.yml -e cluster=dev --tags ignition,vms
+#   ansible-playbook site.yml -e cluster=dev --tags certs,infra,storage
+
+- name: 0 | Cluster-Konfiguration laden
+  hosts: installer
+  gather_facts: false
+  roles:
+    - { role: cluster_config, tags: [always] }
+    - { role: vault_secrets, tags: [always] }
+
+- name: 1 | Helper (HAProxy + Ignition-Webserver), Bootstrap im LB
+  hosts: helper
+  become: true
+  gather_facts: false
+  tags: [helper]
+  vars:
+    helper_bootstrap_in_lb: true
+  roles:
+    - { role: cluster_config, tags: [always] }
+    - helper
+
+- name: 2 | Vorbereitung, Ignition, VMs, Bootstrap
+  hosts: installer
+  gather_facts: false
+  roles:
+    - { role: prerequisites, tags: [prereq] }
+    - { role: tools, tags: [prereq, tools] }
+    - { role: install_config, tags: [ignition] }
+    - { role: ignition, tags: [ignition] }
+    - { role: terraform, tf_bootstrap_enabled: true, tags: [vms] }
+    - { role: bootstrap, tags: [bootstrap] }
+
+- name: 3 | Bootstrap aus dem Load Balancer entfernen
+  hosts: helper
+  become: true
+  gather_facts: false
+  tags: [bootstrap]
+  vars:
+    helper_bootstrap_in_lb: false
+  roles:
+    - { role: cluster_config, tags: [always] }
+    - helper
+
+- name: 4 | Bootstrap-VM löschen, CSRs, Installation abschließen, Infra, Storage
+  hosts: installer
+  gather_facts: false
+  roles:
+    - { role: terraform, tf_bootstrap_enabled: false, tags: [bootstrap] }
+    - { role: csr_approve, tags: [csr] }
+    - { role: install_complete, tags: [complete] }
+    - { role: certificates, tags: [certs] }
+    - { role: infra_nodes, tags: [infra] }
+    - { role: storage, tags: [storage] }

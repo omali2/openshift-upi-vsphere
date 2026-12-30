@@ -1,0 +1,64 @@
+---
+# ===========================================================================
+# Cluster: test
+# ===========================================================================
+
+# --- Identität und DNS -----------------------------------------------------
+# Ergibt api.test.example.local, *.apps.test.example.local ...
+ocp_cluster_name: test
+ocp_base_domain: example.local
+ocp_node_dns_servers: [10.10.120.5]
+
+# --- OpenShift-Version und Red-Hat-Template --------------------------------
+# Template-Version (RHCOS) muss zur OpenShift-Minor-Version passen.
+ocp_release: "4.18.12"
+vsphere_rhcos_template: rhcos-4.18-template
+
+# --- vSphere-Ziel ----------------------------------------------------------
+vsphere_datacenter: DC1
+vsphere_cluster: Cluster1
+vsphere_resource_pool: ""
+vsphere_datastore: ds-ocp-test
+vsphere_network: VLAN120-OCP-TEST
+vsphere_folder: ocp-test
+
+# --- Netz ------------------------------------------------------------------
+ocp_machine_network_cidr: 10.10.120.0/24
+ocp_node_gateway: 10.10.120.1
+ocp_node_netmask: 255.255.255.0
+
+# --- Knoten ----------------------------------------------------------------
+# Jeder Knoten wird einzeln mit Name und IP eingetragen. Der Name muss im
+# DNS als <name>.<ocp_cluster_name>.<ocp_base_domain> stehen (A + PTR).
+#   size:  Größe aller Knoten der Rolle (cpus, memory_mb, disk_gb)
+#   nodes: Name -> { ip: ... }; optional eigene Größe je Knoten,
+#          z. B. worker-3: { ip: 10.10.110.54, memory_mb: 65536 }
+# Knoten hinzufügen/entfernen: Zeile ergänzen/löschen, dann PIPELINE_ACTION=scale.
+# Master: immer genau 3. Infra: "nodes: {}" = keine Infra-Knoten.
+ocp_node_layout:
+  bootstrap: { ip: 10.10.120.20 }
+  master:
+    size: { cpus: 8, memory_mb: 16384, disk_gb: 120 }
+    nodes:
+      master-0: { ip: 10.10.120.21 }
+      master-1: { ip: 10.10.120.22 }
+      master-2: { ip: 10.10.120.23 }
+  infra:
+    size: { cpus: 4, memory_mb: 16384, disk_gb: 120 }
+    nodes: {}
+  worker:
+    size: { cpus: 8, memory_mb: 32768, disk_gb: 120 }
+    nodes:
+      worker-0: { ip: 10.10.120.51 }
+      worker-1: { ip: 10.10.120.52 }
+      worker-2: { ip: 10.10.120.53 }
+
+# --- Load Balancer / Ignition-Webserver ------------------------------------
+# Helper-VM mit HAProxy und Apache (leer lassen, wenn LB extern vorhanden)
+helper_hosts: []            # z. B. [lb-test.example.local]
+ocp_bootstrap_ignition_url: "http://10.10.120.10:8080/ignition/bootstrap.ign"
+
+# --- Storage ---------------------------------------------------------------
+ocp_default_storage_class: thin-csi
+ocp_registry_storage_size: 100Gi
+ocp_extra_storage_classes: []

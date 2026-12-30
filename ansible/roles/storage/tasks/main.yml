@@ -1,0 +1,115 @@
+---
+- name: Hilfsvariablen
+  ansible.builtin.set_fact:
+    _oc: "{{ ocp_bin_dir }}/oc"
+    _kube_env:
+      KUBECONFIG: "{{ ocp_install_dir }}/auth/kubeconfig"
+
+# --- vSphere CSI -----------------------------------------------------------
+- name: Warten, bis der vSphere-CSI-Treiber verfügbar ist
+  ansible.builtin.command: >-
+    {{ _oc }} get clustercsidriver csi.vsphere.vmware.com
+    -o jsonpath='{.status.conditions[?(@.type=="VMwareVSphereControllerAvailable")].status}'
+  environment: "{{ _kube_env }}"
+  register: _csi
+  until: _csi.stdout == "True"
+  retries: 30
+  delay: 20
+  changed_when: false
+
+- name: StorageClass {{ ocp_default_storage_class }} muss existieren
+  ansible.builtin.command: "{{ _oc }} get storageclass {{ ocp_default_storage_class }}"
+  environment: "{{ _kube_env }}"
+  changed_when: false
+
+- name: Zusätzliche StorageClasses (vSphere Storage Policies) anlegen
+  ansible.builtin.command:
+    cmd: "{{ _oc }} apply -f -"
+    stdin: "{{ lookup('ansible.builtin.template', 'storageclass.yaml.j2') }}"
+  environment: "{{ _kube_env }}"
+  loop: "{{ ocp_extra_storage_classes }}"
+  loop_control:
+    loop_var: sc
+    label: "{{ sc.name }}"
+  register: _sc
+  changed_when: "'unchanged' not in _sc.stdout"
+
+- name: Standard-StorageClass setzen
+  ansible.builtin.shell: |
+    set -o pipefail
+    changed=0
+    for sc in $({{ _oc }} get storageclass -o name); do
+      name=${sc#storageclass.storage.k8s.io/}
+      current=$({{ _oc }} get "$sc" -o jsonpath='{.metadata.annotations.storageclass\.kubernetes\.io/is-default-class}')
+      if [ "$name" = "{{ ocp_default_storage_class }}" ] && [ "$current" != "true" ]; then
+        {{ _oc }} annotate "$sc" storageclass.kubernetes.io/is-default-class=true --overwrite >/dev/null
+        changed=1
+      elif [ "$name" != "{{ ocp_default_storage_class }}" ] && [ "$current" = "true" ]; then
+        {{ _oc }} annotate "$sc" storageclass.kubernetes.io/is-default-class=false --overwrite >/dev/null
+        changed=1
+      fi
+    done
+    echo $changed
+  args:
+    executable: /bin/bash
+  environment: "{{ _kube_env }}"
+  register: _default_sc
+  changed_when: _default_sc.stdout == "1"
+
+# --- Image Registry --------------------------------------------------------
+- name: PVC für die Image Registry anlegen
+  ansible.builtin.command:
+    cmd: "{{ _oc }} apply -f -"
+    stdin: "{{ lookup('ansible.builtin.template', 'registry-pvc.yaml.j2') }}"
+  environment: "{{ _kube_env }}"
+  register: _pvc
+  changed_when: "'unchanged' not in _pvc.stdout"
+  when: ocp_registry_storage_enabled | bool
+
+- name: Image Registry auf PVC umstellen (1 Replica, Recreate wegen RWO)
+  ansible.builtin.command: >-
+    {{ _oc }} patch configs.imageregistry.operator.openshift.io cluster --type merge
+    -p '{"spec":{"managementState":"Managed","replicas":1,"rolloutStrategy":"Recreate",
+    "storage":{"pvc":{"claim":"image-registry-storage"}}}}'
+  environment: "{{ _kube_env }}"
+  register: _reg
+  changed_when: "'no change' not in _reg.stdout"
+  when: ocp_registry_storage_enabled | bool
+
+- name: Warten, bis die Registry verfügbar ist
+  ansible.builtin.command: >-
+    {{ _oc }} get clusteroperator image-registry
+    -o jsonpath='{.status.conditions[?(@.type=="Available")].status}'
+  environment: "{{ _kube_env }}"
+  register: _reg_av
+  until: _reg_av.stdout == "True"
+  retries: 30
+  delay: 20
+  changed_when: false
+  when: ocp_registry_storage_enabled | bool
+
+# --- Funktionstest ---------------------------------------------------------
+- name: CSI-Funktionstest
+  when: ocp_storage_smoke_test | bool
+  block:
+    - name: Test-PVC und Pod anlegen
+      ansible.builtin.command:
+        cmd: "{{ _oc }} apply -f -"
+        stdin: "{{ lookup('ansible.builtin.template', 'smoke-test.yaml.j2') }}"
+      environment: "{{ _kube_env }}"
+      changed_when: true
+
+    - name: Warten, bis das Volume gebunden ist
+      ansible.builtin.command: >-
+        {{ _oc }} -n csi-smoke-test get pvc csi-smoke-test -o jsonpath='{.status.phase}'
+      environment: "{{ _kube_env }}"
+      register: _smoke
+      until: _smoke.stdout == "Bound"
+      retries: 30
+      delay: 10
+      changed_when: false
+  always:
+    - name: Testumgebung löschen
+      ansible.builtin.command: "{{ _oc }} delete namespace csi-smoke-test --ignore-not-found --wait=false"
+      environment: "{{ _kube_env }}"
+      changed_when: true

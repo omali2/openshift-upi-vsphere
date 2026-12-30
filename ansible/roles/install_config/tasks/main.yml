@@ -1,0 +1,15 @@
+---
+- name: Pull-Secret laden
+  ansible.builtin.set_fact:
+    _pull_secret: >-
+      {{ (lookup('ansible.builtin.file', ocp_pull_secret_file | expanduser) if ocp_pull_secret_file | length > 0
+          else vault_ocp_pull_secret) | from_json | to_json }}
+    _ssh_key: "{{ ocp_ssh_public_key if ocp_ssh_public_key is defined else lookup('ansible.builtin.file', ocp_ssh_public_key_file | expanduser) }}"
+  no_log: true
+
+- name: install-config.yaml erzeugen (Sicherung unter install-config.yaml.bak)
+  ansible.builtin.template:
+    src: install-config.yaml.j2
+    dest: "{{ ocp_work_dir }}/install-config-{{ ocp_cluster_name }}.yaml.bak"
+    mode: "0600"
+  no_log: true

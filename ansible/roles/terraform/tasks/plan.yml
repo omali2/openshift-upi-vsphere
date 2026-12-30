@@ -1,0 +1,18 @@
+---
+- name: Vorbereitung
+  ansible.builtin.include_tasks: prepare.yml
+
+- name: terraform plan
+  ansible.builtin.command:
+    cmd: >-
+      terraform plan -input=false -no-color -out=tfplan
+      -var bootstrap_enabled={{ tf_bootstrap_enabled | default(true) | bool | lower }}
+    chdir: "{{ ocp_terraform_dir }}"
+  # SSL_CERT_FILE: CA-Bundle mit vCenter-CA aus Vault (falls vorhanden)
+  environment: "{{ {'TF_VAR_vsphere_password': vsphere_password} | combine({'SSL_CERT_FILE': ocp_ca_bundle_file} if ocp_ca_bundle_file is defined else {}) }}"
+  register: _plan
+  changed_when: false
+
+- name: Plan
+  ansible.builtin.debug:
+    msg: "{{ _plan.stdout_lines | select('search', '^  # |^Plan:|No changes') | list }}"

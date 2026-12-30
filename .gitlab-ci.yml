@@ -1,0 +1,277 @@
+# ===========================================================================
+# OpenShift UPI auf vSphere: GitLab-Pipeline
+#
+# Start über "Build → Pipelines → Run pipeline". Dort wählen:
+#   CLUSTER          dev | test | schulung | prod   (Datei clusters/<CLUSTER>.yml)
+#   PIPELINE_ACTION  was gemacht werden soll:
+#     install   Cluster bauen:      prepare → plan → install (manuell) → storage
+#     scale     Knoten hinzufügen/entfernen (Anzahl in clusters/<CLUSTER>.yml ändern):
+#                                   scale-plan → scale (manuell)
+#     upgrade   Cluster-Update (UPGRADE_TYPE patch|minor):
+#                                   upgrade-check → upgrade (manuell)
+#     storage   Infra-Knoten und Storage erneut konfigurieren
+#     destroy   Cluster löschen (CONFIRM_DESTROY = Name des Clusters), manuell
+#
+# Ein Push oder Merge Request startet nur validate (und ggf. das Werkzeug-Image).
+# Secrets und Zertifikate kommen aus HashiCorp Vault (docs/vault.md).
+# Benötigte CI/CD-Variablen: VAULT_ADDR (und ggf. VAULT_CACERT), siehe README.
+# ===========================================================================
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS && $CI_PIPELINE_SOURCE == "push"
+      when: never
+    - if: $CI_COMMIT_BRANCH
+
+variables:
+  CLUSTER:
+    value: "dev"
+    options: ["dev", "test", "schulung", "prod"]
+    description: "Cluster aus clusters/<name>.yml"
+  PIPELINE_ACTION:
+    value: "install"
+    options: ["install", "scale", "upgrade", "storage", "destroy"]
+    description: "install = bauen, scale = Knoten hinzufügen/entfernen, upgrade = Update, storage = Infra/Storage neu konfigurieren, destroy = löschen"
+  UPGRADE_TYPE:
+    value: "patch"
+    options: ["patch", "minor"]
+    description: "Nur für upgrade: patch (4.18.x -> 4.18.y) oder minor (4.18 -> 4.19)"
+  UPGRADE_VERSION:
+    value: ""
+    description: "Nur für upgrade: Zielversion, z. B. 4.18.20 (leer = neueste verfügbare)"
+  UPGRADE_ACK:
+    value: "false"
+    options: ["false", "true"]
+    description: "Nur für minor: Admin-Acks (z. B. entfernte APIs) bestätigen"
+  CONFIRM_DESTROY:
+    value: ""
+    description: "Nur für destroy: Namen des Clusters (z. B. dev) zur Bestätigung eingeben"
+  TOOLS_IMAGE: "$CI_REGISTRY_IMAGE/ocp-tools:latest"
+  # GitLab-managed Terraform State, ein State je Cluster
+  TF_STATE_NAME: "$CLUSTER"
+  TF_HTTP_ADDRESS: "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/terraform/state/${TF_STATE_NAME}"
+  TF_HTTP_LOCK_ADDRESS: "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/terraform/state/${TF_STATE_NAME}/lock"
+  TF_HTTP_UNLOCK_ADDRESS: "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/terraform/state/${TF_STATE_NAME}/lock"
+  TF_HTTP_LOCK_METHOD: "POST"
+  TF_HTTP_UNLOCK_METHOD: "DELETE"
+  TF_HTTP_USERNAME: "gitlab-ci-token"
+  TF_HTTP_RETRY_WAIT_MIN: "5"
+  # Ansible ignoriert ansible.cfg in schreibbaren Verzeichnissen, daher explizit
+  ANSIBLE_CONFIG: "$CI_PROJECT_DIR/ansible/ansible.cfg"
+  ANSIBLE_FORCE_COLOR: "1"
+  PY_COLORS: "1"
+
+stages:
+  - image
+  - validate
+  - prepare
+  - plan
+  - execute
+  - storage
+  - destroy
+
+default:
+  image: $TOOLS_IMAGE
+  tags: [ocp-vsphere]
+  # Anmeldung an HashiCorp Vault per JWT (Vault-Rolle ocp-<cluster>)
+  id_tokens:
+    VAULT_ID_TOKEN:
+      aud: $VAULT_ADDR
+  before_script:
+    - source ci/env.sh
+  # Werkzeuge (openshift-install, oc) zwischen Pipelines wiederverwenden
+  cache:
+    key: ocp-tools
+    paths:
+      - install/bin/
+      - install/*.tar.gz
+
+# Aktionen laufen nur bei manuell gestarteten Pipelines auf dem Default-Branch
+.rules_install:
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE =~ /^(web|api|trigger|schedule)$/ && $PIPELINE_ACTION == "install"
+
+.rules_scale:
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE =~ /^(web|api|trigger|schedule)$/ && $PIPELINE_ACTION == "scale"
+
+.rules_upgrade:
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE =~ /^(web|api|trigger|schedule)$/ && $PIPELINE_ACTION == "upgrade"
+
+# Arbeit am Cluster: eine Sperre und eine Umgebung je Cluster
+.cluster_job:
+  resource_group: ocp-$CLUSTER
+  environment:
+    name: ocp/$CLUSTER
+
+# Prüf- und Vorbereitungsjobs: gleiche Umgebung (für Variablen mit
+# Environment scope ocp/<cluster>), aber ohne Deployment
+.cluster_prepare_job:
+  environment:
+    name: ocp/$CLUSTER
+    action: prepare
+
+# Installationsdaten (Ignition, Zertifikate, kubeconfig) enthalten Geheimnisse:
+# nur für Developer+ sichtbar, kurze Aufbewahrung.
+.install_artifacts: &install_artifacts
+  paths:
+    - install/$CLUSTER/
+  access: developer
+
+# ---------------------------------------------------------------------------
+build-tools-image:
+  stage: image
+  image: quay.io/buildah/stable:latest
+  before_script: []
+  cache: []
+  variables:
+    STORAGE_DRIVER: vfs
+    BUILDAH_ISOLATION: chroot
+    BUILDAH_FORMAT: docker
+  script:
+    - echo "$CI_REGISTRY_PASSWORD" | buildah login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+    - buildah build -f ci/Containerfile -t "$TOOLS_IMAGE" .
+    - buildah push "$TOOLS_IMAGE"
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"
+      changes: [ci/Containerfile, ansible/requirements.yml]
+    - if: $CI_PIPELINE_SOURCE == "web" && $BUILD_TOOLS_IMAGE == "true"
+
+# ---------------------------------------------------------------------------
+validate:
+  stage: validate
+  cache: []
+  script:
+    - terraform -chdir=terraform fmt -check -recursive -diff
+    - terraform -chdir=terraform init -backend=false -input=false -no-color
+    - terraform -chdir=terraform validate -no-color
+    - cd ansible
+    - ansible-playbook site.yml scale.yml upgrade.yml plan.yml destroy.yml --syntax-check
+  rules:
+    - if: $PIPELINE_ACTION != "destroy" || $CI_PIPELINE_SOURCE !~ /^(web|api|trigger|schedule)$/
+
+lint:
+  stage: validate
+  cache: []
+  script:
+    - cd ansible && ansible-lint site.yml scale.yml upgrade.yml plan.yml destroy.yml
+  allow_failure: true
+  rules:
+    - if: $PIPELINE_ACTION != "destroy" || $CI_PIPELINE_SOURCE !~ /^(web|api|trigger|schedule)$/
+
+# --- install -----------------------------------------------------------------
+prepare:
+  extends: .cluster_prepare_job
+  stage: prepare
+  script:
+    - cd ansible
+    - ansible-playbook site.yml --tags helper,prereq,ignition
+  artifacts:
+    <<: *install_artifacts
+    expire_in: 1 day
+  rules: !reference [.rules_install, rules]
+
+plan:
+  extends: .cluster_prepare_job
+  stage: plan
+  needs: [prepare]
+  cache: []
+  script:
+    - cd ansible
+    - ansible-playbook plan.yml
+  rules: !reference [.rules_install, rules]
+
+install:
+  extends: .cluster_job
+  stage: execute
+  needs: [prepare, plan]
+  timeout: 3h
+  script:
+    - cd ansible
+    - ansible-playbook site.yml --tags tools,vms,bootstrap,csr,complete
+  artifacts:
+    <<: *install_artifacts
+    when: always
+    expire_in: 30 days
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE =~ /^(web|api|trigger|schedule)$/ && $PIPELINE_ACTION == "install"
+      when: manual
+      allow_failure: false
+
+# --- scale -------------------------------------------------------------------
+scale-plan:
+  extends: .cluster_prepare_job
+  stage: plan
+  cache: []
+  script:
+    - cd ansible
+    - ansible-playbook scale.yml -e scale_mode=plan
+  rules: !reference [.rules_scale, rules]
+
+scale:
+  extends: .cluster_job
+  stage: execute
+  needs: [scale-plan]
+  timeout: 2h
+  script:
+    - cd ansible
+    - ansible-playbook scale.yml -e scale_mode=apply
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE =~ /^(web|api|trigger|schedule)$/ && $PIPELINE_ACTION == "scale"
+      when: manual
+      allow_failure: false
+
+# --- upgrade -----------------------------------------------------------------
+upgrade-check:
+  extends: .cluster_prepare_job
+  stage: plan
+  script:
+    - cd ansible
+    - ansible-playbook upgrade.yml -e upgrade_mode=check
+  rules: !reference [.rules_upgrade, rules]
+
+upgrade:
+  extends: .cluster_job
+  stage: execute
+  needs: [upgrade-check]
+  timeout: 5h
+  script:
+    - cd ansible
+    - ansible-playbook upgrade.yml -e upgrade_mode=apply
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE =~ /^(web|api|trigger|schedule)$/ && $PIPELINE_ACTION == "upgrade"
+      when: manual
+      allow_failure: false
+
+# --- storage (nach install oder einzeln) -------------------------------------
+storage:
+  extends: .cluster_job
+  stage: storage
+  timeout: 1h
+  script:
+    - cd ansible
+    - ansible-playbook site.yml --tags tools,certs,infra,storage
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE =~ /^(web|api|trigger|schedule)$/ && $PIPELINE_ACTION == "install"
+      needs: [install]
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE =~ /^(web|api|trigger|schedule)$/ && $PIPELINE_ACTION == "storage"
+      needs: []
+
+# --- destroy -----------------------------------------------------------------
+destroy:
+  extends: .cluster_job
+  stage: destroy
+  needs: []
+  cache: []
+  environment:
+    name: ocp/$CLUSTER
+    action: stop
+  script:
+    - test "$CONFIRM_DESTROY" = "$CLUSTER" || { echo "CONFIRM_DESTROY muss '$CLUSTER' sein."; exit 1; }
+    - cd ansible
+    - ansible-playbook destroy.yml -e confirm="$CONFIRM_DESTROY"
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE =~ /^(web|api|trigger|schedule)$/ && $PIPELINE_ACTION == "destroy"
+      when: manual

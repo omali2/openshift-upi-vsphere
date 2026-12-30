@@ -1,0 +1,11 @@
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: {{ sc.name }}
+provisioner: csi.vsphere.vmware.com
+parameters:
+  StoragePolicyName: "{{ sc.storage_policy }}"
+  csi.storage.k8s.io/fstype: {{ sc.fstype | default('ext4') }}
+reclaimPolicy: {{ sc.reclaim_policy | default('Delete') }}
+allowVolumeExpansion: true
+volumeBindingMode: WaitForFirstConsumer

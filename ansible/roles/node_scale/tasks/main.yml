@@ -1,0 +1,136 @@
+---
+# Knoten hinzufügen/entfernen: vergleicht die Knoten im Cluster mit
+# ocp_node_layout aus clusters/<cluster>.yml.
+# scale_mode: plan (nur anzeigen) | apply (ausführen)
+- name: Hilfsvariablen
+  ansible.builtin.set_fact:
+    _oc: "{{ ocp_bin_dir }}/oc"
+    _kube_env:
+      KUBECONFIG: "{{ ocp_install_dir }}/auth/kubeconfig"
+    _domain: "{{ ocp_cluster_name }}.{{ ocp_base_domain }}"
+
+- name: kubeconfig muss vorhanden sein
+  ansible.builtin.stat:
+    path: "{{ ocp_install_dir }}/auth/kubeconfig"
+  register: _kc
+  failed_when: not _kc.stat.exists
+
+- name: Knoten im Cluster lesen
+  ansible.builtin.command: >-
+    {{ _oc }} get nodes -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}'
+  environment: "{{ _kube_env }}"
+  register: _current
+  changed_when: false
+
+- name: Soll und Ist vergleichen
+  ansible.builtin.set_fact:
+    _desired: >-
+      {{ ocp_nodes | dict2items | rejectattr('value.role', 'eq', 'bootstrap')
+         | map(attribute='key') | map('regex_replace', '$', '.' ~ _domain) | list }}
+    _current_nodes: "{{ _current.stdout_lines | select | list }}"
+
+- name: Hinzuzufügende und zu entfernende Knoten
+  ansible.builtin.set_fact:
+    _add: "{{ _desired | difference(_current_nodes) }}"
+    _remove: "{{ _current_nodes | difference(_desired) }}"
+
+- name: Master werden nie entfernt
+  ansible.builtin.assert:
+    that: _remove | select('match', '^master-') | list | length == 0
+    fail_msg: "Master-Knoten können nicht über scale entfernt werden: {{ _remove | select('match', '^master-') | list }}"
+    quiet: true
+
+- name: Infra-Knoten nicht komplett entfernen (Router/Registry/Monitoring hängen daran)
+  ansible.builtin.assert:
+    that: >-
+      (_current_nodes | select('match', '^infra-') | list | length == 0)
+      or (_desired | select('match', '^infra-') | list | length > 0)
+    fail_msg: >-
+      Alle Infra-Knoten würden entfernt. Router, Registry und Monitoring sind an
+      Infra-Knoten gebunden. Bitte mindestens einen behalten oder die Verlagerung
+      vorher von Hand zurücknehmen.
+    quiet: true
+
+- name: Änderung
+  ansible.builtin.debug:
+    msg:
+      - "Hinzufügen: {{ _add if _add else 'nichts' }}"
+      - "Entfernen:  {{ _remove if _remove else 'nichts' }}"
+
+- name: DNS der Knoten prüfen
+  ansible.builtin.include_role:
+    name: prerequisites
+    tasks_from: dns
+  when: _add | length > 0
+
+# Aktuelle Worker-Ignition aus dem Cluster holen (gilt auch für Infra-Knoten).
+# Master/Bootstrap brauchen keine: ihre VMs werden nicht neu angelegt.
+- name: Installationsverzeichnis anlegen
+  ansible.builtin.file:
+    path: "{{ ocp_install_dir }}"
+    state: directory
+    mode: "0750"
+
+- name: Worker-Ignition aus dem Cluster lesen
+  ansible.builtin.shell: |
+    {{ _oc }} -n openshift-machine-api extract secret/worker-user-data-managed --keys=userData --to=- 2>/dev/null \
+      || {{ _oc }} -n openshift-machine-api extract secret/worker-user-data --keys=userData --to=-
+  environment: "{{ _kube_env }}"
+  register: _worker_ign
+  changed_when: false
+  no_log: true
+
+- name: worker.ign schreiben
+  ansible.builtin.copy:
+    content: "{{ _worker_ign.stdout }}"
+    dest: "{{ ocp_install_dir }}/worker.ign"
+    mode: "0640"
+  no_log: true
+
+- name: Terraform-Plan
+  ansible.builtin.include_role:
+    name: terraform
+    tasks_from: plan
+  vars:
+    tf_bootstrap_enabled: false
+    tf_allow_placeholder_ignition: true
+  when: scale_mode == 'plan'
+
+- name: Skalierung ausführen
+  when: scale_mode == 'apply'
+  block:
+    - name: Knoten sperren (cordon)
+      ansible.builtin.command: "{{ _oc }} adm cordon {{ item }}"
+      environment: "{{ _kube_env }}"
+      loop: "{{ _remove }}"
+      changed_when: true
+
+    - name: Knoten leeren (drain)
+      ansible.builtin.command: >-
+        {{ _oc }} adm drain {{ item }} --ignore-daemonsets --delete-emptydir-data
+        --force --timeout={{ ocp_scale_drain_timeout | default('20m') }}
+      environment: "{{ _kube_env }}"
+      loop: "{{ _remove }}"
+      changed_when: true
+
+    - name: Knoten aus dem Cluster löschen
+      ansible.builtin.command: "{{ _oc }} delete node {{ item }}"
+      environment: "{{ _kube_env }}"
+      loop: "{{ _remove }}"
+      changed_when: true
+
+    - name: VMs anlegen bzw. löschen (Terraform)
+      ansible.builtin.include_role:
+        name: terraform
+      vars:
+        tf_bootstrap_enabled: false
+        tf_allow_placeholder_ignition: true
+
+    - name: CSRs neuer Knoten freigeben
+      ansible.builtin.include_role:
+        name: csr_approve
+      when: _add | length > 0
+
+    - name: Infra-Knoten einrichten (Label, Taint, Router-Replicas)
+      ansible.builtin.include_role:
+        name: infra_nodes

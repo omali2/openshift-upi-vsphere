@@ -1,0 +1,30 @@
+---
+# Löscht alle Cluster-VMs (terraform destroy). Nur mit Bestätigung.
+#   ansible-playbook destroy.yml -e cluster=dev
+# Ohne Rückfrage (z. B. in GitLab):  -e confirm=dev
+- name: Cluster-VMs löschen
+  hosts: installer
+  gather_facts: false
+  vars_prompt:
+    - name: confirm
+      prompt: "Alle VMs des gewählten Clusters werden gelöscht. Zum Bestätigen den Cluster (z. B. dev) eingeben"
+      private: false
+  roles:
+    - cluster_config
+    - vault_secrets
+  tasks:
+    - name: Bestätigung prüfen
+      ansible.builtin.assert:
+        that: confirm == cluster
+        fail_msg: "Abgebrochen: '{{ confirm }}' ist nicht der gewählte Cluster '{{ cluster }}'."
+
+    - name: Installationsverzeichnis anlegen (für Platzhalter)
+      ansible.builtin.file:
+        path: "{{ ocp_install_dir }}"
+        state: directory
+        mode: "0750"
+
+    - name: terraform destroy
+      ansible.builtin.include_role:
+        name: terraform
+        tasks_from: destroy

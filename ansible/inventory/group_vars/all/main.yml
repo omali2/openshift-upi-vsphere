@@ -1,0 +1,144 @@
+---
+# ===========================================================================
+# Gemeinsame Standardwerte für ALLE Cluster.
+# Was je Cluster anders ist (Knoten, Netz, DNS, Template, vSphere-Ziel ...),
+# steht in clusters/<name>.yml und überschreibt die Werte hier.
+# Geheimnisse stehen lokal in vault.yml (siehe vault.yml.example) oder
+# kommen in der GitLab-Pipeline aus CI/CD-Variablen (Umgebungsvariablen).
+# ===========================================================================
+
+# Welcher Cluster? Lokal: -e cluster=dev, GitLab: Variable CLUSTER
+cluster: "{{ lookup('ansible.builtin.env', 'CLUSTER') }}"
+ocp_clusters_dir: "{{ playbook_dir }}/../clusters"
+
+# --- OpenShift -------------------------------------------------------------
+# Version der Werkzeuge (openshift-install, oc). Muss zur RHCOS-Version des
+# Templates passen. Möglich: "stable-4.18" oder eine feste Version "4.18.12".
+ocp_release: "stable-4.18"
+
+# ocp_cluster_name und ocp_base_domain kommen aus der Cluster-Datei
+ocp_network_type: OVNKubernetes
+ocp_cluster_network_cidr: 10.128.0.0/14
+ocp_cluster_network_host_prefix: 23
+ocp_service_network_cidr: 172.30.0.0/16
+ocp_machine_network_cidr: 10.10.100.0/24
+
+# Öffentlicher SSH-Schlüssel für den Benutzer "core" auf allen Knoten
+# GitLab: Datei-Variable OCP_SSH_PUBLIC_KEY
+ocp_ssh_public_key_file: "{{ lookup('ansible.builtin.env', 'OCP_SSH_PUBLIC_KEY') | default('~/.ssh/id_ed25519.pub', true) }}"
+
+# Pull-Secret von https://console.redhat.com/openshift/install/pull-secret
+# Entweder als Datei oder als vault_ocp_pull_secret in vault.yml
+# GitLab: Datei-Variable OCP_PULL_SECRET
+ocp_pull_secret_file: "{{ lookup('ansible.builtin.env', 'OCP_PULL_SECRET') | default('', true) }}"
+
+# Arbeitsverzeichnisse (relativ zum Repository)
+ocp_work_dir: "{{ playbook_dir }}/../install"
+ocp_install_dir: "{{ ocp_work_dir }}/{{ cluster }}"
+# Lokaler Terraform-State je Cluster (in GitLab: GitLab-managed State)
+ocp_state_dir: "{{ ocp_work_dir }}/state/{{ cluster }}"
+ocp_bin_dir: "{{ ocp_work_dir }}/bin"
+ocp_terraform_dir: "{{ playbook_dir }}/../terraform"
+
+# Ignition neu erzeugen, auch wenn schon vorhanden.
+# Achtung: Ignition-Zertifikate sind nur 24 Stunden gültig.
+ocp_regenerate_ignition: false
+
+# --- vSphere ---------------------------------------------------------------
+vsphere_server: vcenter.example.local
+vsphere_user: ocp-installer@vsphere.local
+# Lokal aus vault.yml, in GitLab aus der Variable VSPHERE_PASSWORD
+vsphere_password: "{{ vault_vsphere_password | default(lookup('ansible.builtin.env', 'VSPHERE_PASSWORD'), true) }}"
+vsphere_allow_unverified_ssl: false
+vsphere_datacenter: DC1
+vsphere_cluster: Cluster1
+vsphere_resource_pool: ""          # leer = Root-Pool des Clusters
+vsphere_datastore: ds-ocp-01
+vsphere_network: VLAN100-OCP
+vsphere_folder: "{{ ocp_cluster_name }}"   # relativ zum Datacenter
+vsphere_create_folder: true
+vsphere_rhcos_template: rhcos-4.18-template
+
+# --- Netzwerk der Knoten (Standard, meist in der Cluster-Datei gesetzt) ------
+ocp_node_interface: ens192
+
+# --- Knoten ----------------------------------------------------------------
+# Die Knotenliste (ocp_nodes) wird aus ocp_node_layout in der Cluster-Datei
+# erzeugt. Größen, die dort nicht angegeben sind, kommen von hier.
+ocp_role_defaults:
+  bootstrap: { cpus: 4, memory_mb: 16384, disk_gb: 120 }
+  master: { cpus: 8, memory_mb: 16384, disk_gb: 120 }
+  infra: { cpus: 4, memory_mb: 16384, disk_gb: 120 }
+  worker: { cpus: 8, memory_mb: 32768, disk_gb: 120 }
+
+# --- Infra-Knoten ----------------------------------------------------------
+# Nur aktiv, wenn die Cluster-Datei infra-Knoten definiert.
+ocp_infra_taint: true                 # Taint infra=reserved (NoSchedule, NoExecute)
+ocp_infra_remove_worker_label: true   # infra-Knoten zählen nicht als Worker
+ocp_infra_move_router: true
+ocp_infra_move_registry: true
+ocp_infra_move_monitoring: true
+
+# --- Bootstrap-Ignition ----------------------------------------------------
+# bootstrap.ign ist zu groß für guestinfo. Die Bootstrap-VM bekommt eine kleine
+# append-bootstrap.ign, die bootstrap.ign von dieser URL lädt.
+# Mit Helper-Rolle wird die Datei automatisch dorthin kopiert.
+# Wird in der Cluster-Datei gesetzt:
+# ocp_bootstrap_ignition_url: "http://<helper>:8080/ignition/bootstrap.ign"
+
+# --- Storage (nach der Installation) ---------------------------------------
+# Der vSphere-CSI-Treiber wird von OpenShift automatisch installiert und legt
+# die StorageClass "thin-csi" an. Diese wird hier als Standard gesetzt.
+ocp_default_storage_class: thin-csi
+
+# Zusätzliche StorageClasses auf Basis von vSphere Storage Policies (SPBM)
+ocp_extra_storage_classes: []
+#  - name: gold-csi
+#    storage_policy: "vSAN Gold"
+#    fstype: ext4
+#    reclaim_policy: Delete
+
+# Interne Image Registry mit PVC betreiben (bei UPI standardmäßig "Removed")
+ocp_registry_storage_enabled: true
+ocp_registry_storage_size: 100Gi
+ocp_registry_storage_class: "{{ ocp_default_storage_class }}"
+
+# Test-PVC mit Pod anlegen und wieder löschen, um CSI zu prüfen
+ocp_storage_smoke_test: true
+
+# --- Helper (optional) -----------------------------------------------------
+# Helper-VMs je Cluster: helper_hosts in der Cluster-Datei
+helper_hosts: []
+helper_http_port: 8080
+helper_webroot: /var/www/html/ignition
+
+# --- Secrets-Quelle ----------------------------------------------------------
+# hashicorp_vault: Passwörter, Pull-Secret, SSH-Schlüssel und Zertifikate aus
+#                  HashiCorp Vault (KV v2, optional PKI). Siehe docs/vault.md
+# local:           wie bisher aus Ansible-Vault (vault.yml) bzw. CI-Variablen
+ocp_secrets_backend: "{{ lookup('ansible.builtin.env', 'OCP_SECRETS_BACKEND') | default('hashicorp_vault', true) }}"
+
+# Adresse und CA kommen aus VAULT_ADDR / VAULT_CACERT
+vault_kv_mount: secret
+vault_common_path: openshift/common              # für alle Cluster gleich
+vault_cluster_path: "openshift/{{ cluster }}"     # je Cluster, überschreibt common
+vault_credentials_path: "openshift/{{ cluster }}/credentials"   # kubeconfig wird hierhin geschrieben
+
+# Anmeldung: in GitLab per JWT (VAULT_ID_TOKEN), lokal per Token
+# (VAULT_TOKEN oder ~/.vault-token nach "vault login")
+vault_auth_method: "{{ 'jwt' if lookup('ansible.builtin.env', 'VAULT_ID_TOKEN') | length > 0 else 'token' }}"
+vault_jwt_mount: jwt
+vault_jwt_role: "ocp-{{ cluster }}"
+
+# kubeconfig und kubeadmin-Passwort nach der Installation in Vault speichern
+vault_store_credentials: true
+
+# --- Zertifikate ---------------------------------------------------------------
+# Ingress-Zertifikat für *.apps.<cluster>.<domain>:
+#   none: OpenShift-eigenes Zertifikat
+#   kv:   ingress_cert / ingress_key (/ ingress_ca) aus dem Vault-KV-Pfad
+#   pki:  von der Vault-PKI ausstellen lassen
+ocp_ingress_cert_source: none
+vault_pki_mount: pki
+vault_pki_role: openshift-ingress
+vault_pki_ttl: 8760h

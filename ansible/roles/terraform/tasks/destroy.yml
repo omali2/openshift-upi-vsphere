@@ -1,0 +1,18 @@
+---
+- name: Vorbereitung
+  ansible.builtin.include_tasks: prepare.yml
+  vars:
+    tf_allow_placeholder_ignition: true
+
+- name: terraform destroy
+  ansible.builtin.command:
+    cmd: terraform destroy -input=false -auto-approve -no-color
+    chdir: "{{ ocp_terraform_dir }}"
+  # SSL_CERT_FILE: CA-Bundle mit vCenter-CA aus Vault (falls vorhanden)
+  environment: "{{ {'TF_VAR_vsphere_password': vsphere_password} | combine({'SSL_CERT_FILE': ocp_ca_bundle_file} if ocp_ca_bundle_file is defined else {}) }}"
+  register: _destroy
+  changed_when: "'0 destroyed' not in _destroy.stdout"
+
+- name: Ergebnis
+  ansible.builtin.debug:
+    msg: "{{ _destroy.stdout_lines | select('search', 'Destroy complete|destroyed') | list }}"

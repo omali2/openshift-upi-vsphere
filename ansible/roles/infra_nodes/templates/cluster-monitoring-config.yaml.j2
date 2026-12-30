@@ -1,0 +1,15 @@
+{% set placement = {'nodeSelector': {'node-role.kubernetes.io/infra': ''}, 'tolerations': _infra_tolerations} %}
+{% set components = ['alertmanagerMain', 'prometheusK8s', 'prometheusOperator', 'metricsServer',
+                     'kubeStateMetrics', 'telemeterClient', 'openshiftStateMetrics', 'thanosQuerier',
+                     'monitoringPlugin'] %}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cluster-monitoring-config
+  namespace: openshift-monitoring
+data:
+  config.yaml: |
+{% for c in components %}
+    {{ c }}:
+      {{ placement | to_nice_yaml(indent=2) | indent(6) }}
+{% endfor %}

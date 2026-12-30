@@ -1,0 +1,42 @@
+# Werkzeug-Image für die GitLab-Pipeline:
+# Ansible (mit hvac für HashiCorp Vault), Terraform (mit vorab geladenem
+# vSphere-Provider), ansible-lint
+FROM registry.access.redhat.com/ubi9/ubi:latest
+
+ARG TERRAFORM_VERSION=1.9.8
+ARG VSPHERE_PROVIDER_VERSION=2.12.0
+ARG ANSIBLE_CORE_VERSION=2.17.7
+
+RUN dnf -y install --nodocs \
+      python3.12 python3.12-pip git-core openssh-clients unzip tar gzip jq findutils which \
+ && dnf clean all \
+ && ln -sf /usr/bin/python3.12 /usr/local/bin/python3
+
+# Terraform
+RUN curl -fsSLo /tmp/tf.zip \
+      "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_amd64.zip" \
+ && unzip -q /tmp/tf.zip -d /usr/local/bin terraform \
+ && rm /tmp/tf.zip
+
+# vSphere-Provider in das implizite lokale Mirror-Verzeichnis legen:
+# terraform init braucht dann keinen Zugriff auf registry.terraform.io
+RUN dir=/usr/share/terraform/plugins/registry.terraform.io/hashicorp/vsphere/${VSPHERE_PROVIDER_VERSION}/linux_amd64 \
+ && mkdir -p "$dir" \
+ && curl -fsSLo /tmp/p.zip \
+      "https://releases.hashicorp.com/terraform-provider-vsphere/${VSPHERE_PROVIDER_VERSION}/terraform-provider-vsphere_${VSPHERE_PROVIDER_VERSION}_linux_amd64.zip" \
+ && unzip -q /tmp/p.zip -d "$dir" \
+ && rm /tmp/p.zip
+
+# Ansible und Collections
+COPY ansible/requirements.yml /tmp/requirements.yml
+RUN python3.12 -m pip install --no-cache-dir \
+      "ansible-core==${ANSIBLE_CORE_VERSION}" ansible-lint yamllint hvac \
+ && ansible-galaxy collection install -r /tmp/requirements.yml -p /usr/share/ansible/collections \
+ && rm /tmp/requirements.yml
+
+ENV ANSIBLE_HOST_KEY_CHECKING=True \
+    ANSIBLE_COLLECTIONS_PATH=/usr/share/ansible/collections \
+    CHECKPOINT_DISABLE=1 \
+    TF_IN_AUTOMATION=1
+
+RUN terraform version && ansible --version

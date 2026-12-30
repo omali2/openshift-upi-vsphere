@@ -1,0 +1,75 @@
+# {{ ansible_managed }}
+{% set domain = ocp_cluster_name ~ '.' ~ ocp_base_domain %}
+{% set ns = namespace(cp=[], workers=[]) %}
+{% for name, n in ocp_nodes.items() %}
+{%   if n.role == 'master' or (n.role == 'bootstrap' and helper_bootstrap_in_lb | default(true) | bool) %}
+{%     set ns.cp = ns.cp + [{'name': name, 'ip': n.ip}] %}
+{%   endif %}
+{%   if n.role in ['worker', 'infra'] %}
+{%     set ns.workers = ns.workers + [{'name': name, 'ip': n.ip}] %}
+{%   endif %}
+{% endfor %}
+{# Router laufen auf Infra-Knoten (nach der Verlagerung) bzw. Workern. Beide
+   stehen im Backend; der TCP-Check findet die Knoten, auf denen ein Router läuft.
+   Ohne Worker/Infra laufen die Router auf den Mastern. #}
+{% set ingress = ns.workers if ns.workers | length > 0 else (ns.cp | rejectattr('name', 'eq', 'bootstrap') | list) %}
+global
+    log         127.0.0.1 local2
+    pidfile     /var/run/haproxy.pid
+    maxconn     20000
+    daemon
+
+defaults
+    mode                    tcp
+    log                     global
+    option                  tcplog
+    option                  dontlognull
+    retries                 3
+    timeout connect         10s
+    timeout client          1m
+    timeout server          1m
+    timeout check           10s
+
+listen stats
+    bind :9000
+    mode http
+    stats enable
+    stats uri /
+
+frontend api
+    bind :6443
+    default_backend api
+backend api
+    balance roundrobin
+    option httpchk GET /readyz HTTP/1.0
+    option log-health-checks
+{% for n in ns.cp %}
+    server {{ n.name }} {{ n.ip }}:6443 check check-ssl inter 1s fall 2 rise 3 verify none
+{% endfor %}
+
+frontend machine-config
+    bind :22623
+    default_backend machine-config
+backend machine-config
+    balance roundrobin
+{% for n in ns.cp %}
+    server {{ n.name }} {{ n.ip }}:22623 check inter 1s
+{% endfor %}
+
+frontend ingress-http
+    bind :80
+    default_backend ingress-http
+backend ingress-http
+    balance source
+{% for n in ingress %}
+    server {{ n.name }} {{ n.ip }}:80 check inter 1s
+{% endfor %}
+
+frontend ingress-https
+    bind :443
+    default_backend ingress-https
+backend ingress-https
+    balance source
+{% for n in ingress %}
+    server {{ n.name }} {{ n.ip }}:443 check inter 1s
+{% endfor %}

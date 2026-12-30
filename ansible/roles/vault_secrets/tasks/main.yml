@@ -1,0 +1,204 @@
+---
+# Holt Geheimnisse und Zertifikate aus HashiCorp Vault (KV v2).
+#
+#   <mount>/openshift/common        für alle Cluster
+#   <mount>/openshift/<cluster>     je Cluster (überschreibt common)
+#   <mount>/openshift/<cluster>/credentials   kubeconfig, kubeadmin_password
+#
+# Schlüssel: vsphere_password, pull_secret, ssh_public_key,
+#            helper_ssh_private_key, vsphere_ca_cert, additional_trust_bundle,
+#            ingress_cert, ingress_key, ingress_ca
+- name: Secrets aus HashiCorp Vault
+  when: ocp_secrets_backend == 'hashicorp_vault'
+  module_defaults:
+    group/community.hashi_vault.vault:
+      auth_method: "{{ vault_auth_method }}"
+      jwt: "{{ lookup('ansible.builtin.env', 'VAULT_ID_TOKEN') if vault_auth_method == 'jwt' else omit }}"
+      role_id: "{{ vault_jwt_role if vault_auth_method == 'jwt' else omit }}"
+      mount_point: "{{ vault_jwt_mount if vault_auth_method == 'jwt' else omit }}"
+  block:
+    - name: Vault-Adresse muss gesetzt sein
+      ansible.builtin.assert:
+        that: lookup('ansible.builtin.env', 'VAULT_ADDR') | length > 0
+        fail_msg: >-
+          VAULT_ADDR ist nicht gesetzt (z. B. export VAULT_ADDR=https://vault.example.local:8200).
+          Ohne Vault: OCP_SECRETS_BACKEND=local bzw. ocp_secrets_backend: local.
+        quiet: true
+
+    - name: Gemeinsame Secrets lesen ({{ vault_common_path }})
+      community.hashi_vault.vault_kv2_get:
+        engine_mount_point: "{{ vault_kv_mount }}"
+        path: "{{ vault_common_path }}"
+      register: _vault_common
+      failed_when: false
+      no_log: true
+
+    - name: Secrets des Clusters lesen ({{ vault_cluster_path }})
+      community.hashi_vault.vault_kv2_get:
+        engine_mount_point: "{{ vault_kv_mount }}"
+        path: "{{ vault_cluster_path }}"
+      register: _vault_cluster
+      failed_when: false
+      no_log: true
+
+    # Bei einem Fehler enthält die Antwort keine Geheimnisse. Der Lesezugriff
+    # wird ohne no_log wiederholt, damit Vaults Fehlermeldung sichtbar ist.
+    - name: Vault-Fehler anzeigen (Anmeldung, Policy oder Pfad)
+      community.hashi_vault.vault_kv2_get:
+        engine_mount_point: "{{ vault_kv_mount }}"
+        path: "{{ vault_cluster_path }}"
+      when: _vault_common.secret is not defined and _vault_cluster.secret is not defined
+
+    - name: Mindestens ein Pfad muss lesbar sein
+      ansible.builtin.assert:
+        that: _vault_common.secret is defined or _vault_cluster.secret is defined
+        fail_msg: >-
+          Weder {{ vault_kv_mount }}/{{ vault_common_path }} noch {{ vault_kv_mount }}/{{ vault_cluster_path }}
+          konnten gelesen werden.
+          Anmeldung ({{ vault_auth_method }}{{ ', Rolle ' ~ vault_jwt_role if vault_auth_method == 'jwt' else '' }}),
+          Policy und Pfade prüfen, siehe docs/vault.md.
+        quiet: true
+
+    - name: Secrets zusammenführen
+      ansible.builtin.set_fact:
+        _vs: "{{ _vault_common.secret | default({}) | combine(_vault_cluster.secret | default({})) }}"
+        _secrets_dir: "{{ ocp_work_dir }}/.secrets/{{ cluster }}"
+      no_log: true
+
+    - name: Verzeichnis für Schlüsseldateien
+      ansible.builtin.file:
+        path: "{{ _secrets_dir }}"
+        state: directory
+        mode: "0700"
+
+    - name: Passwort, Pull-Secret und SSH-Schlüssel übernehmen
+      ansible.builtin.set_fact:
+        vsphere_password: "{{ _vs.vsphere_password | default(vsphere_password) }}"
+        vault_ocp_pull_secret: >-
+          {{ (_vs.pull_secret if _vs.pull_secret is string else _vs.pull_secret | to_json)
+             if _vs.pull_secret is defined else vault_ocp_pull_secret | default('') }}
+      no_log: true
+
+    - name: SSH-Schlüssel für "core" aus Vault
+      ansible.builtin.set_fact:
+        ocp_ssh_public_key: "{{ _vs.ssh_public_key | trim }}"
+      when: _vs.ssh_public_key is defined
+
+    - name: Pull-Secret aus Vault hat Vorrang vor einer Datei
+      ansible.builtin.set_fact:
+        ocp_pull_secret_file: ""
+      when: _vs.pull_secret is defined
+
+    # --- SSH-Schlüssel für die Helper-VMs ---------------------------------------
+    - name: SSH-Schlüssel für Helper schreiben
+      ansible.builtin.copy:
+        content: "{{ _vs.helper_ssh_private_key | trim }}\n"
+        dest: "{{ _secrets_dir }}/helper_ssh_key"
+        mode: "0600"
+      when: _vs.helper_ssh_private_key is defined
+      no_log: true
+
+    - name: Helper-VMs verwenden den Schlüssel aus Vault
+      ansible.builtin.add_host:
+        name: "{{ item }}"
+        groups: helper
+        ansible_ssh_private_key_file: "{{ _secrets_dir }}/helper_ssh_key"
+      loop: "{{ helper_hosts }}"
+      changed_when: false
+      when: _vs.helper_ssh_private_key is defined
+
+    # --- CA-Zertifikate ----------------------------------------------------------
+    - name: Zusätzliches Trust-Bundle (vCenter-CA, Firmen-CA) zusammenstellen
+      ansible.builtin.set_fact:
+        ocp_additional_trust_bundle: >-
+          {{ ([_vs.vsphere_ca_cert | default(''), _vs.additional_trust_bundle | default('')]
+              | map('trim') | select | join('\n')) }}
+
+    - name: CA-Bundle für Terraform (System-CAs + vCenter-CA)
+      when: _vs.vsphere_ca_cert is defined
+      block:
+        - name: System-CA-Bundle suchen
+          ansible.builtin.stat:
+            path: "{{ item }}"
+          loop:
+            - /etc/pki/tls/certs/ca-bundle.crt
+            - /etc/ssl/certs/ca-certificates.crt
+            - /etc/ssl/cert.pem
+          register: _sys_ca
+
+        - name: CA-Bundle schreiben
+          ansible.builtin.copy:
+            content: |
+              {{ lookup('ansible.builtin.file', (_sys_ca.results | selectattr('stat.exists') | map(attribute='item') | first)) if (_sys_ca.results | selectattr('stat.exists') | list) else '' }}
+              {{ _vs.vsphere_ca_cert | trim }}
+            dest: "{{ _secrets_dir }}/ca-bundle.pem"
+            mode: "0644"
+
+        - name: Terraform nutzt das CA-Bundle (SSL_CERT_FILE)
+          ansible.builtin.set_fact:
+            ocp_ca_bundle_file: "{{ _secrets_dir }}/ca-bundle.pem"
+
+    # --- Ingress-Zertifikat ------------------------------------------------------
+    - name: Ingress-Zertifikat aus dem KV-Pfad
+      ansible.builtin.set_fact:
+        _ingress_cert: "{{ _vs.ingress_cert }}"
+        _ingress_key: "{{ _vs.ingress_key }}"
+        _ingress_ca: "{{ _vs.ingress_ca | default('') }}"
+      when: ocp_ingress_cert_source == 'kv'
+      no_log: true
+
+    - name: Ingress-Zertifikat von der Vault-PKI ausstellen lassen
+      community.hashi_vault.vault_pki_generate_certificate:
+        engine_mount_point: "{{ vault_pki_mount }}"
+        role_name: "{{ vault_pki_role }}"
+        common_name: "*.apps.{{ ocp_cluster_name }}.{{ ocp_base_domain }}"
+        ttl: "{{ vault_pki_ttl }}"
+      register: _pki
+      when: ocp_ingress_cert_source == 'pki'
+      no_log: true
+
+    - name: PKI-Zertifikat übernehmen
+      ansible.builtin.set_fact:
+        _ingress_cert: "{{ _pki.data.data.certificate }}"
+        _ingress_key: "{{ _pki.data.data.private_key }}"
+        _ingress_ca: "{{ (_pki.data.data.ca_chain | default([_pki.data.data.issuing_ca])) | join('\n') }}"
+      when: ocp_ingress_cert_source == 'pki'
+      no_log: true
+
+    # --- kubeconfig für Folgeläufe (scale, upgrade, storage) ---------------------
+    - name: Zugangsdaten des Clusters lesen ({{ vault_credentials_path }})
+      community.hashi_vault.vault_kv2_get:
+        engine_mount_point: "{{ vault_kv_mount }}"
+        path: "{{ vault_credentials_path }}"
+      register: _vault_creds
+      failed_when: false
+      no_log: true
+
+    - name: Prüfen, ob lokal schon eine kubeconfig liegt
+      ansible.builtin.stat:
+        path: "{{ ocp_install_dir }}/auth/kubeconfig"
+      register: _local_kc
+
+    - name: kubeconfig aus Vault ablegen
+      when:
+        - _vault_creds.secret.kubeconfig is defined
+        - not _local_kc.stat.exists
+      block:
+        - name: auth-Verzeichnis anlegen
+          ansible.builtin.file:
+            path: "{{ ocp_install_dir }}/auth"
+            state: directory
+            mode: "0700"
+
+        - name: kubeconfig schreiben
+          ansible.builtin.copy:
+            content: "{{ _vault_creds.secret.kubeconfig }}"
+            dest: "{{ ocp_install_dir }}/auth/kubeconfig"
+            mode: "0600"
+          no_log: true
+
+    - name: Übersicht
+      ansible.builtin.debug:
+        msg: >-
+          Vault ({{ vault_auth_method }}): {{ _vs.keys() | list | sort | join(', ') }}
+          {{- '; kubeconfig vorhanden' if _vault_creds.secret.kubeconfig is defined else '' }}

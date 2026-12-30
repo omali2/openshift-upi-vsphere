@@ -1,0 +1,11 @@
+---
+- name: Auf bootstrap-complete warten (bis ca. 40 Minuten)
+  ansible.builtin.command: >-
+    {{ ocp_bin_dir }}/openshift-install wait-for bootstrap-complete
+    --dir {{ ocp_install_dir }} --log-level info
+  register: _boot
+  changed_when: false
+
+- name: Ergebnis
+  ansible.builtin.debug:
+    msg: "{{ _boot.stderr_lines[-3:] }}"

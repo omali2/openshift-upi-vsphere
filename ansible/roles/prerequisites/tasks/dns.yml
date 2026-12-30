@@ -1,0 +1,37 @@
+---
+# DNS-Prüfung für api, api-int, *.apps und alle Knoten aus ocp_nodes
+# --- DNS -------------------------------------------------------------------
+- name: DNS-Namen zusammenstellen
+  ansible.builtin.set_fact:
+    _dns_names: >-
+      {{ ['api', 'api-int', 'dns-check.apps']
+         | map('regex_replace', '$', '.' ~ ocp_cluster_name ~ '.' ~ ocp_base_domain) | list
+       + (ocp_nodes.keys() | map('regex_replace', '$', '.' ~ ocp_cluster_name ~ '.' ~ ocp_base_domain) | list) }}
+
+- name: DNS-Auflösung prüfen (api, api-int, *.apps, alle Knoten)
+  # Python statt getent/dig, damit es unter Linux und macOS gleich läuft
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - -c
+      - "import socket, sys; print(socket.gethostbyname(sys.argv[1]))"
+      - "{{ item }}"
+  loop: "{{ _dns_names }}"
+  register: _dns
+  changed_when: false
+  failed_when: false
+
+- name: Fehlende DNS-Einträge melden
+  ansible.builtin.fail:
+    msg: "Diese Namen lösen nicht auf: {{ _dns.results | selectattr('rc', 'ne', 0) | map(attribute='item') | list }}. Siehe docs/voraussetzungen.md"
+  when: _dns.results | selectattr('rc', 'ne', 0) | list | length > 0
+
+- name: Knoten-IPs mit DNS vergleichen
+  ansible.builtin.assert:
+    that: >-
+      ocp_nodes[item.item.split('.')[0]].ip in item.stdout
+    fail_msg: "{{ item.item }} zeigt nicht auf {{ ocp_nodes[item.item.split('.')[0]].ip }}"
+    quiet: true
+  loop: "{{ _dns.results | selectattr('item', 'search', '^(' ~ (ocp_nodes.keys() | join('|')) ~ ')\\.') | list }}"
+  loop_control:
+    label: "{{ item.item }}"

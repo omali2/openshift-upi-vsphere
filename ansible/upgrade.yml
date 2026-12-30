@@ -1,0 +1,19 @@
+---
+# Cluster-Update (Patch oder Minor).
+#   Prüfen:    ansible-playbook upgrade.yml -e cluster=dev -e upgrade_type=patch -e upgrade_mode=check
+#   Patch:     ansible-playbook upgrade.yml -e cluster=dev -e upgrade_type=patch
+#   Minor:     ansible-playbook upgrade.yml -e cluster=dev -e upgrade_type=minor -e upgrade_ack=true
+#   Version:   ... -e upgrade_version=4.18.20
+- name: Cluster-Update
+  hosts: installer
+  gather_facts: false
+  vars:
+    upgrade_type: "{{ lookup('ansible.builtin.env', 'UPGRADE_TYPE') | default('patch', true) }}"
+    upgrade_version: "{{ lookup('ansible.builtin.env', 'UPGRADE_VERSION') }}"
+    upgrade_ack: "{{ lookup('ansible.builtin.env', 'UPGRADE_ACK') | default('false', true) }}"
+    upgrade_mode: apply
+  roles:
+    - cluster_config
+    - vault_secrets
+    - tools
+    - cluster_upgrade

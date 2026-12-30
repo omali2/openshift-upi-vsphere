@@ -1,0 +1,12 @@
+# Installationsartefakte (enthalten Zertifikate, kubeconfig, Passwörter)
+install/
+# Terraform
+terraform/.terraform/
+terraform/*.tfstate
+terraform/*.tfstate.*
+terraform/terraform.auto.tfvars.json
+terraform/terraform.tfvars
+# Ansible-Vault unverschlüsselt niemals einchecken
+ansible/inventory/group_vars/all/vault.yml
+terraform/backend_generated.tf
+terraform/tfplan

@@ -1,0 +1,18 @@
+---
+# Schreibt kubeconfig und kubeadmin-Passwort nach der Installation in Vault.
+- name: Zugangsdaten in Vault speichern ({{ vault_credentials_path }})
+  community.hashi_vault.vault_kv2_write:
+    auth_method: "{{ vault_auth_method }}"
+    jwt: "{{ lookup('ansible.builtin.env', 'VAULT_ID_TOKEN') if vault_auth_method == 'jwt' else omit }}"
+    role_id: "{{ vault_jwt_role if vault_auth_method == 'jwt' else omit }}"
+    mount_point: "{{ vault_jwt_mount if vault_auth_method == 'jwt' else omit }}"
+    engine_mount_point: "{{ vault_kv_mount }}"
+    path: "{{ vault_credentials_path }}"
+    data:
+      kubeconfig: "{{ lookup('ansible.builtin.file', ocp_install_dir ~ '/auth/kubeconfig') }}"
+      kubeadmin_password: "{{ lookup('ansible.builtin.file', ocp_install_dir ~ '/auth/kubeadmin-password') }}"
+      console_url: "https://console-openshift-console.apps.{{ ocp_cluster_name }}.{{ ocp_base_domain }}"
+  when:
+    - ocp_secrets_backend == 'hashicorp_vault'
+    - vault_store_credentials | bool
+  no_log: true

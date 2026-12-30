@@ -1,0 +1,68 @@
+---
+# Eigenes Ingress-Zertifikat (*.apps) und Firmen-CA aus Vault einspielen.
+# Die Zertifikate holt die Rolle vault_secrets (ocp_ingress_cert_source: kv | pki).
+- name: Ingress-Zertifikat einspielen
+  when: _ingress_cert is defined
+  vars:
+    _oc: "{{ ocp_bin_dir }}/oc"
+    _kube_env:
+      KUBECONFIG: "{{ ocp_install_dir }}/auth/kubeconfig"
+    _dir: "{{ ocp_work_dir }}/.secrets/{{ cluster }}"
+  block:
+    - name: Zertifikat, Kette und Schlüssel in Dateien schreiben
+      ansible.builtin.copy:
+        content: "{{ item.content | trim }}\n"
+        dest: "{{ _dir }}/{{ item.name }}"
+        mode: "0600"
+      loop:
+        - { name: ingress.crt, content: "{{ _ingress_cert | trim ~ ('\n' ~ _ingress_ca if _ingress_ca | length > 0 else '') }}" }
+        - { name: ingress.key, content: "{{ _ingress_key }}" }
+        - { name: ingress-ca.crt, content: "{{ _ingress_ca if _ingress_ca | length > 0 else _ingress_cert }}" }
+      loop_control:
+        label: "{{ item.name }}"
+      no_log: true
+
+    - name: CA als ConfigMap custom-ca (openshift-config)
+      ansible.builtin.shell: |
+        set -o pipefail
+        {{ _oc }} -n openshift-config create configmap custom-ca \
+          --from-file=ca-bundle.crt={{ _dir }}/ingress-ca.crt --dry-run=client -o yaml | {{ _oc }} apply -f -
+      args:
+        executable: /bin/bash
+      environment: "{{ _kube_env }}"
+      register: _cm
+      changed_when: "'unchanged' not in _cm.stdout"
+      when: _ingress_ca | length > 0
+
+    - name: Cluster vertraut der CA (proxy/cluster trustedCA)
+      ansible.builtin.command: >-
+        {{ _oc }} patch proxy/cluster --type merge -p '{"spec":{"trustedCA":{"name":"custom-ca"}}}'
+      environment: "{{ _kube_env }}"
+      register: _proxy
+      changed_when: "'no change' not in _proxy.stdout"
+      when: _ingress_ca | length > 0
+
+    - name: TLS-Secret für den Router (openshift-ingress)
+      ansible.builtin.shell: |
+        set -o pipefail
+        {{ _oc }} -n openshift-ingress create secret tls ingress-custom-cert \
+          --cert={{ _dir }}/ingress.crt --key={{ _dir }}/ingress.key --dry-run=client -o yaml | {{ _oc }} apply -f -
+      args:
+        executable: /bin/bash
+      environment: "{{ _kube_env }}"
+      register: _secret
+      changed_when: "'unchanged' not in _secret.stdout"
+      no_log: true
+
+    - name: Router verwendet das Zertifikat
+      ansible.builtin.command: >-
+        {{ _oc }} -n openshift-ingress-operator patch ingresscontroller default --type merge
+        -p '{"spec":{"defaultCertificate":{"name":"ingress-custom-cert"}}}'
+      environment: "{{ _kube_env }}"
+      register: _ic
+      changed_when: "'no change' not in _ic.stdout"
+
+    - name: Privaten Schlüssel wieder löschen
+      ansible.builtin.file:
+        path: "{{ _dir }}/ingress.key"
+        state: absent

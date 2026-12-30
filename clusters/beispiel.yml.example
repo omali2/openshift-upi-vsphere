@@ -1,0 +1,158 @@
+---
+# ===========================================================================
+# BEISPIEL: vollständig kommentierte Cluster-Datei
+#
+# ALLE NAMEN UND IP-ADRESSEN SIND BEISPIELWERTE und müssen durch eure eigenen
+# ersetzt werden. Wegen der Endung ".example" kann diese Datei nicht
+# versehentlich installiert werden.
+#
+# Verwenden:
+#   cp clusters/beispiel.yml.example clusters/neu.yml
+#   vi clusters/neu.yml
+#   cd ansible && ansible-playbook site.yml -e cluster=neu --tags prereq
+# Für GitLab den Namen zusätzlich in .gitlab-ci.yml bei CLUSTER.options eintragen.
+#
+# IP-Plan dieses Beispiels (privates Netz 10.10.150.0/24, VLAN 150):
+#   10.10.150.1        Gateway
+#   10.10.150.5, .6    DNS-Server
+#   10.10.150.10       Load Balancer (Ziel von api, api-int und *.apps)
+#   10.10.150.20       Bootstrap (nur während der Installation)
+#   10.10.150.21-23    Master
+#   10.10.150.41-43    Infra
+#   10.10.150.51-53    Worker
+# ===========================================================================
+
+# --- 1. Identität und DNS --------------------------------------------------
+# Aus beiden Werten entstehen alle DNS-Namen: <eintrag>.beispiel.example.local
+ocp_cluster_name: beispiel
+ocp_base_domain: example.local
+
+# DNS-Server, die die Knoten benutzen
+ocp_node_dns_servers: [10.10.150.5, 10.10.150.6]
+
+# Diese Einträge legt ihr SELBST auf eurem DNS-Server an. Das Projekt prüft
+# vor der Installation nur, ob die Namen auflösen. Beispiel im BIND-Format
+# (bei Windows-DNS dieselben Namen und IPs als A-Einträge anlegen):
+#
+#   $ORIGIN beispiel.example.local.
+#   lb          IN A 10.10.150.10     ; Load Balancer selbst
+#   api         IN A 10.10.150.10     ; API, "oc login" (Port 6443)
+#   api-int     IN A 10.10.150.10     ; API intern, nur für die Knoten
+#   *.apps      IN A 10.10.150.10     ; Wildcard: Webkonsole, Login, Anwendungen
+#   bootstrap   IN A 10.10.150.20     ; Knoten: jeweils die eigene IP
+#   master-0    IN A 10.10.150.21
+#   master-1    IN A 10.10.150.22
+#   master-2    IN A 10.10.150.23
+#   infra-0     IN A 10.10.150.41
+#   infra-1     IN A 10.10.150.42
+#   infra-2     IN A 10.10.150.43
+#   worker-0    IN A 10.10.150.51
+#   worker-1    IN A 10.10.150.52
+#   worker-2    IN A 10.10.150.53
+#
+# Dazu je Knoten ein PTR-Eintrag (IP -> Name), empfohlen, z. B.:
+#   $ORIGIN 150.10.10.in-addr.arpa.
+#   21          IN PTR master-0.beispiel.example.local.
+#
+# Ports (z. B. 6443) stehen nicht im DNS, sondern im Load Balancer (Punkt 6).
+#
+# Anmeldung nach der Installation:
+#   https://console-openshift-console.apps.beispiel.example.local
+#   oc login https://api.beispiel.example.local:6443
+
+# --- 2. OpenShift-Version und Red-Hat-Template -----------------------------
+# Das RHCOS-Template muss zur Minor-Version passen (4.18.x -> rhcos-4.18-...).
+ocp_release: "4.18.12"
+vsphere_rhcos_template: rhcos-4.18-template
+
+# --- 3. vSphere-Ziel -------------------------------------------------------
+# Namen genau so schreiben, wie sie im vCenter stehen.
+# vCenter-Adresse und Benutzer stehen für alle Cluster gemeinsam in
+# ansible/inventory/group_vars/all/main.yml.
+vsphere_datacenter: DC1
+vsphere_cluster: Cluster1
+vsphere_resource_pool: ""             # leer = Root-Pool des vSphere-Clusters
+vsphere_datastore: ds-ocp-beispiel    # für VM-Disks und Volumes
+vsphere_network: VLAN150-OCP-BEISPIEL # Portgruppe
+vsphere_folder: ocp-beispiel          # VM-Ordner, wird angelegt
+
+# --- 4. Netz ---------------------------------------------------------------
+# Private IPs verwenden, keine öffentlichen. Das Netz darf sich nicht mit
+# 10.128.0.0/14 (Pods) und 172.30.0.0/16 (Services) überschneiden.
+ocp_machine_network_cidr: 10.10.150.0/24
+ocp_node_gateway: 10.10.150.1
+ocp_node_netmask: 255.255.255.0       # passend zu /24
+ocp_node_interface: ens192            # Standard bei VMXNET3
+
+# --- 5. Knoten -------------------------------------------------------------
+# Jede IP muss frei sein, im Netz aus Punkt 4 und außerhalb des
+# DHCP-Bereichs liegen und mit dem DNS-Eintrag übereinstimmen.
+#   size:  Größe aller Knoten der Rolle
+#   nodes: Name -> { ip: ... }, optional mit eigener Größe je Knoten
+ocp_node_layout:
+  # Hilfs-VM für die Installation, wird danach automatisch gelöscht
+  bootstrap: { ip: 10.10.150.20 }
+
+  # Control Plane: immer genau 3
+  master:
+    size: { cpus: 8, memory_mb: 16384, disk_gb: 120 }
+    nodes:
+      master-0: { ip: 10.10.150.21 }
+      master-1: { ip: 10.10.150.22 }
+      master-2: { ip: 10.10.150.23 }
+
+  # Router, Registry und Monitoring. Ohne Infra-Knoten: "nodes: {}"
+  infra:
+    size: { cpus: 4, memory_mb: 16384, disk_gb: 120 }
+    nodes:
+      infra-0: { ip: 10.10.150.41 }
+      infra-1: { ip: 10.10.150.42 }
+      infra-2: { ip: 10.10.150.43 }
+
+  # Eure Anwendungen. Später erweitern: Zeile ergänzen, DNS-Eintrag anlegen,
+  # dann PIPELINE_ACTION=scale (siehe README).
+  worker:
+    size: { cpus: 8, memory_mb: 32768, disk_gb: 120 }
+    nodes:
+      worker-0: { ip: 10.10.150.51 }
+      worker-1: { ip: 10.10.150.52 }
+      worker-2: { ip: 10.10.150.53, memory_mb: 65536 }  # Beispiel: mehr RAM
+
+# --- 6. Load Balancer und Ignition-Webserver -------------------------------
+# Benötigte Ports auf 10.10.150.10 (TCP, ohne TLS-Terminierung):
+#   Port    DNS-Name       Ziel-Knoten
+#   6443    api, api-int   bootstrap + master-0..2
+#   22623   api-int        bootstrap + master-0..2   (nur intern freigeben)
+#   443     *.apps         infra-0..2 + worker-0..2
+#   80      *.apps         infra-0..2 + worker-0..2
+#
+# VARIANTE A (hier aktiv): eigene RHEL-8/9-VM als Load Balancer.
+# Die VM stellt ihr bereit (IP 10.10.150.10, SSH-Zugang als root). Das Projekt
+# installiert dort HAProxy mit den Ports oben und Apache auf Port 8080.
+helper_hosts: [lb.beispiel.example.local]
+ocp_bootstrap_ignition_url: "http://10.10.150.10:8080/ignition/bootstrap.ign"
+#
+# VARIANTE B: vorhandener Load Balancer (z. B. F5, NSX).
+# Die Ports oben dort selbst anlegen und den Bootstrap nach der Installation
+# aus 6443/22623 entfernen. Für bootstrap.ign braucht ihr einen eigenen
+# Webserver, den die Knoten erreichen. Dann statt der zwei Zeilen oben:
+#   helper_hosts: []
+#   ocp_bootstrap_ignition_url: "http://webserver.example.local/ignition/bootstrap.ign"
+
+# --- 7. Storage ------------------------------------------------------------
+ocp_default_storage_class: thin-csi   # legt OpenShift automatisch an
+ocp_registry_storage_size: 100Gi      # Volume der internen Image Registry
+
+# Zusätzliche StorageClasses auf Basis von vSphere Storage Policies.
+ocp_extra_storage_classes: []
+# Beispiel (die Policy muss im vCenter schon existieren):
+# ocp_extra_storage_classes:
+#   - name: gold-csi
+#     storage_policy: "vSAN Gold"
+#     fstype: ext4
+#     reclaim_policy: Retain          # Volume bleibt nach dem Löschen erhalten
+
+# --- 8. Infra-Knoten -------------------------------------------------------
+# Wirkt nur, wenn unter Punkt 5 Infra-Knoten eingetragen sind.
+ocp_infra_taint: true                 # nur Infra-Dienste laufen dort
+ocp_infra_remove_worker_label: true   # zählen nicht als Worker

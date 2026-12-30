@@ -1,0 +1,36 @@
+# Beispielwerte. Bei Nutzung über Ansible wird terraform.auto.tfvars.json
+# automatisch aus ansible/inventory/group_vars/all/main.yml erzeugt.
+# Passwort NICHT hier eintragen:  export TF_VAR_vsphere_password='...'
+
+vsphere_server               = "vcenter.example.local"
+vsphere_user                 = "ocp-installer@vsphere.local"
+vsphere_allow_unverified_ssl = false
+
+vsphere_datacenter    = "DC1"
+vsphere_cluster       = "Cluster1"
+vsphere_resource_pool = ""
+vsphere_datastore     = "ds-ocp-01"
+vsphere_network       = "VLAN100-OCP"
+vsphere_folder        = "ocp"
+rhcos_template        = "rhcos-4.18-template"
+
+cluster_name = "ocp"
+base_domain  = "example.local"
+ignition_dir = "../install/ocp"
+
+network = {
+  gateway     = "10.10.100.1"
+  netmask     = "255.255.255.0"
+  dns_servers = ["10.10.100.10"]
+  interface   = "ens192"
+}
+
+nodes = {
+  "bootstrap" = { role = "bootstrap", ip = "10.10.100.20" }
+  "master-0"  = { role = "master", ip = "10.10.100.21" }
+  "master-1"  = { role = "master", ip = "10.10.100.22" }
+  "master-2"  = { role = "master", ip = "10.10.100.23" }
+  "worker-0"  = { role = "worker", ip = "10.10.100.31" }
+  "worker-1"  = { role = "worker", ip = "10.10.100.32" }
+  "worker-2"  = { role = "worker", ip = "10.10.100.33" }
+}

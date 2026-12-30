@@ -1,0 +1,37 @@
+---
+# Variable: tf_bootstrap_enabled (true = Bootstrap-VM anlegen, false = löschen)
+- name: Vorbereitung
+  ansible.builtin.include_tasks: prepare.yml
+
+- name: Alter der Ignition prüfen (Zertifikate gelten 24 Stunden)
+  when: tf_bootstrap_enabled | bool
+  block:
+    - name: Zeitpunkt der Ignition-Erzeugung lesen
+      ansible.builtin.slurp:
+        src: "{{ ocp_install_dir }}/.ignition-created"
+      register: _ign_created
+      failed_when: false
+
+    - name: Abbrechen, wenn die Ignition älter als 23 Stunden ist
+      ansible.builtin.assert:
+        that: (now(utc=true).timestamp() | int) - (_ign_created.content | b64decode | trim | int) < 82800
+        fail_msg: >-
+          Die Ignition-Dateien sind älter als 23 Stunden und die Zertifikate laufen bald ab.
+          Bitte neu erzeugen (Pipeline neu starten bzw. ocp_regenerate_ignition: true).
+        quiet: true
+      when: _ign_created.content is defined
+
+- name: terraform apply (bootstrap_enabled={{ tf_bootstrap_enabled | bool | lower }})
+  ansible.builtin.command:
+    cmd: >-
+      terraform apply -input=false -auto-approve -no-color
+      -var bootstrap_enabled={{ tf_bootstrap_enabled | bool | lower }}
+    chdir: "{{ ocp_terraform_dir }}"
+  # SSL_CERT_FILE: CA-Bundle mit vCenter-CA aus Vault (falls vorhanden)
+  environment: "{{ {'TF_VAR_vsphere_password': vsphere_password} | combine({'SSL_CERT_FILE': ocp_ca_bundle_file} if ocp_ca_bundle_file is defined else {}) }}"
+  register: _tf
+  changed_when: "'0 added, 0 changed, 0 destroyed' not in _tf.stdout"
+
+- name: Terraform-Ergebnis
+  ansible.builtin.debug:
+    msg: "{{ _tf.stdout_lines | select('search', 'Apply complete|Resources:') | list }}"

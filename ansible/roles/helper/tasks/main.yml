@@ -1,0 +1,59 @@
+---
+# Optionale Helper-VM (RHEL 8/9): HAProxy für API/MCS/Ingress und
+# Apache auf Port {{ helper_http_port }} für die Bootstrap-Ignition.
+# Variable: helper_bootstrap_in_lb (true bis bootstrap-complete)
+- name: Pakete installieren
+  ansible.builtin.dnf:
+    name: [haproxy, httpd, policycoreutils-python-utils]
+    state: present
+
+- name: Apache auf Port {{ helper_http_port }} umstellen (80 nutzt HAProxy)
+  ansible.builtin.lineinfile:
+    path: /etc/httpd/conf/httpd.conf
+    regexp: '^Listen '
+    line: "Listen {{ helper_http_port }}"
+  notify: Restart httpd
+
+- name: SELinux-Port für Apache freigeben
+  community.general.seport:
+    ports: "{{ helper_http_port }}"
+    proto: tcp
+    setype: http_port_t
+    state: present
+  when: helper_http_port | int != 8080   # 8080 ist bereits http_port_t
+
+- name: SELinux erlaubt HAProxy beliebige Ports
+  ansible.posix.seboolean:
+    name: haproxy_connect_any
+    state: true
+    persistent: true
+
+- name: Webroot für Ignition anlegen
+  ansible.builtin.file:
+    path: "{{ helper_webroot }}"
+    state: directory
+    mode: "0755"
+
+- name: HAProxy konfigurieren
+  ansible.builtin.template:
+    src: haproxy.cfg.j2
+    dest: /etc/haproxy/haproxy.cfg
+    mode: "0644"
+    validate: haproxy -c -f %s
+  notify: Reload haproxy
+
+- name: Firewall-Ports öffnen
+  ansible.posix.firewalld:
+    port: "{{ item }}/tcp"
+    permanent: true
+    immediate: true
+    state: enabled
+  loop: [6443, 22623, 80, 443, 9000, "{{ helper_http_port }}"]
+  failed_when: false   # falls firewalld nicht läuft
+
+- name: Dienste starten
+  ansible.builtin.service:
+    name: "{{ item }}"
+    state: started
+    enabled: true
+  loop: [haproxy, httpd]

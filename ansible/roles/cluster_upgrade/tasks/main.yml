@@ -1,0 +1,277 @@
+---
+# Cluster-Update.
+#   upgrade_type: patch (z. B. 4.18.12 -> 4.18.20) | minor (z. B. 4.18 -> 4.19)
+#   upgrade_version: Zielversion (leer = neueste verfügbare)
+#   upgrade_mode: check (nur prüfen und anzeigen) | apply (ausführen)
+#   upgrade_ack: true = Admin-Acks für das Minor-Update automatisch setzen
+- name: Hilfsvariablen
+  ansible.builtin.set_fact:
+    _oc: "{{ ocp_bin_dir }}/oc"
+    _kube_env:
+      KUBECONFIG: "{{ ocp_install_dir }}/auth/kubeconfig"
+
+- name: kubeconfig muss vorhanden sein
+  ansible.builtin.stat:
+    path: "{{ ocp_install_dir }}/auth/kubeconfig"
+  register: _kc
+  failed_when: not _kc.stat.exists
+
+- name: Update-Art prüfen
+  ansible.builtin.assert:
+    that: upgrade_type in ['patch', 'minor']
+    fail_msg: >-
+      upgrade_type muss patch oder minor sein. Ein Major-Update (OpenShift 4 -> 5)
+      gibt es als In-Place-Update nicht; dafür wird ein neuer Cluster gebaut und
+      die Anwendungen werden migriert.
+    quiet: true
+
+# --- Ist-Zustand -------------------------------------------------------------
+- name: Clusterversion lesen
+  ansible.builtin.command: "{{ _oc }} get clusterversion version -o json"
+  environment: "{{ _kube_env }}"
+  register: _cv_raw
+  changed_when: false
+
+- name: Version und Kanal
+  ansible.builtin.set_fact:
+    _cv: "{{ _cv_raw.stdout | from_json }}"
+    _current: "{{ (_cv_raw.stdout | from_json).status.desired.version }}"
+    _channel: "{{ (_cv_raw.stdout | from_json).spec.channel | default('stable-' ~ ((_cv_raw.stdout | from_json).status.desired.version.split('.')[:2] | join('.'))) }}"
+
+- name: Ziel-Minor bestimmen
+  ansible.builtin.set_fact:
+    _cur_minor: "{{ _current.split('.')[:2] | join('.') }}"
+    _target_minor: >-
+      {{ _current.split('.')[:2] | join('.') if upgrade_type == 'patch'
+         else _current.split('.')[0] ~ '.' ~ (_current.split('.')[1] | int + 1) }}
+    _channel_prefix: "{{ _channel.rsplit('-', 1)[0] }}"
+
+# --- Gesundheit ------------------------------------------------------------
+- name: Cluster-Operatoren lesen
+  ansible.builtin.command: "{{ _oc }} get clusteroperators -o json"
+  environment: "{{ _kube_env }}"
+  register: _co_raw
+  changed_when: false
+
+- name: Machine-Config-Pools lesen
+  ansible.builtin.command: "{{ _oc }} get mcp -o json"
+  environment: "{{ _kube_env }}"
+  register: _mcp_raw
+  changed_when: false
+
+- name: Probleme ermitteln
+  ansible.builtin.set_fact:
+    _problems: "{{ _problems_yaml | from_yaml | default([], true) }}"
+  vars:
+    _problems_yaml: |
+      {% for co in (_co_raw.stdout | from_json)['items'] %}
+      {%   set c = co.status.conditions | default([]) | items2dict(key_name='type', value_name='status') %}
+      {%   if c.Available | default('False') != 'True' or c.Degraded | default('False') == 'True' %}
+      - "Operator {{ co.metadata.name }}: Available={{ c.Available | default('?') }}, Degraded={{ c.Degraded | default('?') }}"
+      {%   endif %}
+      {% endfor %}
+      {% for p in (_mcp_raw.stdout | from_json)['items'] %}
+      {%   set c = p.status.conditions | default([]) | items2dict(key_name='type', value_name='status') %}
+      {%   if c.Updated | default('False') != 'True' or c.Degraded | default('False') == 'True' %}
+      - "MachineConfigPool {{ p.metadata.name }}: Updated={{ c.Updated | default('?') }}, Degraded={{ c.Degraded | default('?') }}"
+      {%   endif %}
+      {% endfor %}
+      {% set cvc = _cv.status.conditions | items2dict(key_name='type', value_name='status') %}
+      {% if cvc.Progressing | default('False') == 'True' %}
+      - "Es läuft bereits ein Update (ClusterVersion Progressing=True)"
+      {% endif %}
+
+- name: Cluster muss gesund sein
+  ansible.builtin.assert:
+    that: _problems | length == 0
+    fail_msg: "Update abgebrochen, der Cluster ist nicht gesund: {{ _problems }}"
+    quiet: true
+
+- name: Nicht bestätigte Knoten-CSRs prüfen
+  ansible.builtin.shell: |
+    set -o pipefail
+    {{ _oc }} get csr --no-headers | grep -c Pending || true
+  args:
+    executable: /bin/bash
+  environment: "{{ _kube_env }}"
+  register: _pending
+  changed_when: false
+
+- name: Hinweis auf offene CSRs
+  ansible.builtin.debug:
+    msg: "Achtung: {{ _pending.stdout }} CSR(s) sind offen (oc get csr)."
+  when: _pending.stdout | int > 0
+
+# --- Minor: Kanal und Admin-Acks ---------------------------------------------
+- name: Minor-Update vorbereiten
+  when: upgrade_type == 'minor'
+  block:
+    - name: Upgradeable-Bedingung lesen
+      ansible.builtin.set_fact:
+        _upgradeable: "{{ _cv.status.conditions | selectattr('type', 'eq', 'Upgradeable') | first | default({'status': 'True'}) }}"
+
+    - name: Admin-Gates lesen
+      ansible.builtin.command: "{{ _oc }} -n openshift-config-managed get configmap admin-gates -o json"
+      environment: "{{ _kube_env }}"
+      register: _gates_raw
+      changed_when: false
+      failed_when: false
+
+    - name: Admin-Gates für {{ _target_minor }}
+      ansible.builtin.set_fact:
+        _gates: >-
+          {{ ((_gates_raw.stdout | from_json).data | default({}) if _gates_raw.rc == 0 else {})
+             | dict2items | selectattr('key', 'search', 'in-' ~ _target_minor ~ '$') | list }}
+
+    - name: Admin-Gates anzeigen
+      ansible.builtin.debug:
+        msg: "{{ _gates | map(attribute='key') | list if _gates else 'Keine Admin-Acks nötig' }}"
+
+    - name: Admin-Acks setzen
+      ansible.builtin.command: >-
+        {{ _oc }} -n openshift-config patch configmap admin-acks --type merge
+        -p '{{ {"data": _gates | map('combine', {'value': 'true'}) | items2dict} | to_json }}'
+      environment: "{{ _kube_env }}"
+      changed_when: true
+      when: _gates | length > 0 and upgrade_ack | bool and upgrade_mode == 'apply'
+
+    - name: Ohne Ack kein Minor-Update
+      ansible.builtin.assert:
+        that: _gates | length == 0 or upgrade_ack | bool
+        fail_msg: >-
+          Für {{ _target_minor }} sind Admin-Acks nötig: {{ _gates | map(attribute='key') | list }}.
+          Bitte die Hinweise in den Release Notes prüfen (z. B. entfernte APIs) und dann mit
+          upgrade_ack=true (GitLab: UPGRADE_ACK=true) erneut starten.
+        quiet: true
+
+    - name: Upgradeable muss True sein
+      ansible.builtin.assert:
+        that: _upgradeable.status == 'True' or (_gates | length > 0 and upgrade_ack | bool)
+        fail_msg: "Minor-Update blockiert: {{ _upgradeable.reason | default('') }} {{ _upgradeable.message | default('') }}"
+        quiet: true
+
+    - name: Kanal auf {{ _channel_prefix }}-{{ _target_minor }} umstellen
+      ansible.builtin.command: "{{ _oc }} adm upgrade channel {{ _channel_prefix }}-{{ _target_minor }}"
+      environment: "{{ _kube_env }}"
+      changed_when: true
+      when: _channel != (_channel_prefix ~ '-' ~ _target_minor) and upgrade_mode == 'apply'
+
+    - name: Warten, bis Updates im neuen Kanal sichtbar sind
+      ansible.builtin.command: >-
+        {{ _oc }} get clusterversion version -o jsonpath='{range .status.availableUpdates[*]}{.version}{"\n"}{end}'
+      environment: "{{ _kube_env }}"
+      register: _avail_wait
+      until: _avail_wait.stdout_lines | select('match', '^' ~ (_target_minor | regex_escape) ~ '\\.') | list | length > 0
+      retries: 20
+      delay: 30
+      changed_when: false
+      failed_when: false
+      when: upgrade_mode == 'apply'
+
+# --- Ziel bestimmen ------------------------------------------------------------
+- name: Verfügbare Updates lesen
+  ansible.builtin.command: >-
+    {{ _oc }} get clusterversion version -o jsonpath='{range .status.availableUpdates[*]}{.version}{"\n"}{end}'
+  environment: "{{ _kube_env }}"
+  register: _avail
+  changed_when: false
+
+- name: Zielversion bestimmen
+  ansible.builtin.set_fact:
+    _candidates: "{{ _avail.stdout_lines | select('match', '^' ~ (_target_minor | regex_escape) ~ '\\.') | list | community.general.version_sort }}"
+
+- name: Zielversion festlegen
+  ansible.builtin.set_fact:
+    _target: "{{ upgrade_version if upgrade_version | default('') | length > 0 else (_candidates | last | default('')) }}"
+    # Im Prüfmodus wird der Kanal nicht umgestellt; Minor-Ziele sind dann noch nicht sichtbar
+    _check_only_channel: >-
+      {{ upgrade_mode == 'check' and upgrade_type == 'minor'
+         and _channel != (_channel_prefix ~ '-' ~ _target_minor) }}
+
+- name: Hinweis Prüfmodus (Minor)
+  ansible.builtin.debug:
+    msg: >-
+      Prüfung bestanden. Beim Ausführen wird der Kanal von {{ _channel }} auf
+      {{ _channel_prefix }}-{{ _target_minor }} umgestellt und die neueste
+      {{ _target_minor }}.x-Version{{ ' bzw. ' ~ upgrade_version if upgrade_version | default('') | length > 0 else '' }} installiert.
+  when: _check_only_channel | bool
+
+- name: Zielversion muss verfügbar sein
+  ansible.builtin.assert:
+    that: _target | length > 0 and _target in _candidates
+    fail_msg: >-
+      Kein passendes Update von {{ _current }} ({{ upgrade_type }}) gefunden.
+      Verfügbar: {{ _avail.stdout_lines if _avail.stdout_lines else 'keine' }}.
+      {{ 'Gewünscht: ' ~ upgrade_version if upgrade_version | default('') | length > 0 else '' }}
+      Tipp: vor einem Minor-Update zuerst auf den neuesten Patch-Stand gehen.
+    quiet: true
+  when: not _check_only_channel | bool
+
+- name: Update-Plan
+  ansible.builtin.debug:
+    msg:
+      - "Cluster:  {{ cluster }} ({{ ocp_cluster_name }}.{{ ocp_base_domain }})"
+      - "Aktuell:  {{ _current }} (Kanal {{ _channel }})"
+      - "Ziel:     {{ _target if not _check_only_channel | bool else 'neueste ' ~ _target_minor ~ '.x (nach Kanalwechsel)' }} ({{ upgrade_type }})"
+      - "Modus:    {{ upgrade_mode }}"
+
+# --- Ausführen ---------------------------------------------------------------
+- name: Update ausführen
+  when: upgrade_mode == 'apply'
+  block:
+    - name: Ersten Master für das etcd-Backup ermitteln
+      ansible.builtin.command: >-
+        {{ _oc }} get nodes -l node-role.kubernetes.io/master -o jsonpath='{.items[0].metadata.name}'
+      environment: "{{ _kube_env }}"
+      register: _master
+      changed_when: false
+      when: ocp_upgrade_etcd_backup | default(true) | bool
+
+    - name: etcd-Backup auf dem Master anlegen (/home/core/assets/backup)
+      ansible.builtin.command: >-
+        {{ _oc }} debug node/{{ _master.stdout }} --
+        chroot /host /usr/local/bin/cluster-backup.sh /home/core/assets/backup
+      environment: "{{ _kube_env }}"
+      changed_when: true
+      when: ocp_upgrade_etcd_backup | default(true) | bool
+
+    - name: Update auf {{ _target }} starten
+      ansible.builtin.command: "{{ _oc }} adm upgrade --to={{ _target }}"
+      environment: "{{ _kube_env }}"
+      changed_when: true
+
+    - name: Warten, bis die Control Plane aktualisiert ist (bis 3 Stunden)
+      ansible.builtin.command: >-
+        {{ _oc }} get clusterversion version
+        -o jsonpath='{.status.history[0].version} {.status.history[0].state}'
+      environment: "{{ _kube_env }}"
+      register: _progress
+      until: _progress.stdout == (_target ~ ' Completed')
+      retries: 180
+      delay: 60
+      changed_when: false
+      failed_when: false
+
+    - name: Control-Plane-Update abgeschlossen?
+      ansible.builtin.assert:
+        that: _progress.stdout == (_target ~ ' Completed')
+        fail_msg: "Update nicht abgeschlossen (Stand: {{ _progress.stdout }}). Bitte mit 'oc adm upgrade' prüfen."
+        quiet: true
+
+    - name: Warten, bis alle Knoten aktualisiert sind (Machine-Config-Pools)
+      ansible.builtin.command: >-
+        {{ _oc }} get mcp
+        -o jsonpath='{range .items[*]}{.metadata.name}={.status.conditions[?(@.type=="Updated")].status}{" "}{end}'
+      environment: "{{ _kube_env }}"
+      register: _pools
+      until: "'=False' not in _pools.stdout and '=Unknown' not in _pools.stdout"
+      retries: 120
+      delay: 60
+      changed_when: false
+
+    - name: Ergebnis
+      ansible.builtin.debug:
+        msg:
+          - "Cluster {{ cluster }} läuft jetzt mit {{ _target }}."
+          - "Bitte in clusters/{{ cluster }}.yml ocp_release auf \"{{ _target }}\" setzen"
+          - "und bei einem Minor-Update auch vsphere_rhcos_template auf ein passendes Template."

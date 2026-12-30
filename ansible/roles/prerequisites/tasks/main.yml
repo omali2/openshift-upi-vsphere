@@ -1,0 +1,20 @@
+---
+- name: Pflicht-Variablen prüfen
+  ansible.builtin.assert:
+    that:
+      - vsphere_password | length > 0
+      - (ocp_pull_secret_file | length > 0) or (vault_ocp_pull_secret | default('') | length > 0)
+    fail_msg: >-
+      vCenter-Passwort und Pull-Secret fehlen
+      (HashiCorp Vault: vsphere_password / pull_secret, siehe docs/vault.md;
+      ohne Vault: vault.yml bzw. CI-Variablen VSPHERE_PASSWORD / OCP_PULL_SECRET).
+    quiet: true
+
+- name: Benötigte Programme prüfen
+  ansible.builtin.command: "which {{ item }}"
+  loop: [terraform, tar, curl]
+  changed_when: false
+
+# --- DNS -------------------------------------------------------------------
+- name: DNS prüfen
+  ansible.builtin.include_tasks: dns.yml

@@ -1,0 +1,90 @@
+---
+# Lädt clusters/<cluster>.yml und erzeugt daraus die Knotenliste ocp_nodes.
+# Läuft als erste Rolle in jedem Play (auch auf der Helper-VM).
+- name: Cluster muss angegeben sein
+  ansible.builtin.assert:
+    that: cluster | default('') | length > 0
+    fail_msg: >-
+      Kein Cluster gewählt. Lokal: ansible-playbook site.yml -e cluster=dev,
+      in GitLab: Variable CLUSTER. Verfügbar: {{ query('ansible.builtin.fileglob', ocp_clusters_dir ~ '/*.yml')
+      | map('basename') | map('regex_replace', '\.yml$', '') | sort | list }}
+    quiet: true
+  run_once: true
+
+- name: Cluster-Datei laden ({{ cluster }})
+  ansible.builtin.include_vars:
+    file: "{{ ocp_clusters_dir }}/{{ cluster }}.yml"
+
+# Jeder Knoten steht mit Name und IP in der Cluster-Datei:
+#   worker:
+#     size:  { cpus: 8, memory_mb: 32768, disk_gb: 120 }
+#     nodes:
+#       worker-0: { ip: 10.10.110.51 }
+#       worker-1: { ip: 10.10.110.52, memory_mb: 65536 }   # eigene Größe
+# (Ältere Form mit count/ip_start bzw. ips wird weiterhin verstanden.)
+- name: Knotenliste aus ocp_node_layout erzeugen
+  ansible.builtin.set_fact:
+    ocp_nodes: "{{ _nodes_yaml | from_yaml }}"
+    _node_count_expected: "{{ _count_yaml | from_yaml | sum }}"
+  vars:
+    _size_keys: [cpus, memory_mb, disk_gb]
+    _nodes_yaml: |
+      bootstrap: {{ {'role': 'bootstrap'} | combine(ocp_node_layout.bootstrap) | to_json }}
+      {% for role in ['master', 'infra', 'worker'] %}
+      {%   set spec = ocp_node_layout[role] | default({}) %}
+      {%   set size = (spec.size | default({})) | combine(spec | dict2items | selectattr('key', 'in', _size_keys) | items2dict) %}
+      {%   if spec.nodes is defined %}
+      {%     for name, node in (spec.nodes | default({}, true)).items() %}
+      {%       set n = {'ip': node} if node is string else node %}
+      {{ name }}: {{ {'role': role} | combine(size) | combine(n) | to_json }}
+      {%     endfor %}
+      {%   else %}
+      {%     for i in range(spec.count | default(0) | int) %}
+      {%       if spec.ips is defined %}
+      {%         set ip = spec.ips[i] %}
+      {%       else %}
+      {%         set octets = spec.ip_start.split('.') %}
+      {%         set ip = octets[:3] | join('.') ~ '.' ~ (octets[3] | int + i) %}
+      {%       endif %}
+      {{ role }}-{{ i }}: {{ {'role': role, 'ip': ip} | combine(size) | to_json }}
+      {%     endfor %}
+      {%   endif %}
+      {% endfor %}
+    _count_yaml: |
+      - 1
+      {% for role in ['master', 'infra', 'worker'] %}
+      {%   set spec = ocp_node_layout[role] | default({}) %}
+      - {{ (spec.nodes | default({}, true) | length) if spec.nodes is defined else (spec.count | default(0) | int) }}
+      {% endfor %}
+  when: ocp_nodes is not defined
+
+- name: Knotenliste prüfen
+  ansible.builtin.assert:
+    that:
+      - ocp_nodes | dict2items | selectattr('value.role', 'eq', 'bootstrap') | list | length == 1
+      - ocp_nodes | dict2items | selectattr('value.role', 'eq', 'master') | list | length == 3
+      - ocp_nodes | dict2items | map(attribute='value.ip') | unique | list | length == ocp_nodes | length
+      - _node_count_expected is not defined or ocp_nodes | length == _node_count_expected | int
+      - ocp_nodes | dict2items | map(attribute='value.ip') | reject('match', '^([0-9]{1,3}\\.){3}[0-9]{1,3}$') | list | length == 0
+      - ocp_nodes.keys() | reject('match', '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$') | list | length == 0
+    fail_msg: >-
+      Bitte clusters/{{ cluster }}.yml prüfen. Erwartet: genau 1 Bootstrap und 3 Master,
+      jeder Knotenname nur einmal (auch über Rollen hinweg), jede IP nur einmal,
+      gültige IPv4-Adressen und Namen aus Kleinbuchstaben, Ziffern und "-".
+    quiet: true
+
+- name: Helper-VMs des Clusters ins Inventory aufnehmen
+  ansible.builtin.add_host:
+    name: "{{ item }}"
+    groups: helper
+  loop: "{{ helper_hosts }}"
+  changed_when: false
+  run_once: true
+
+- name: Cluster-Übersicht
+  ansible.builtin.debug:
+    msg: >-
+      Cluster {{ cluster }} ({{ ocp_cluster_name }}.{{ ocp_base_domain }}), OpenShift {{ ocp_release }},
+      Template {{ vsphere_rhcos_template }}:
+      {% for r in ['master', 'infra', 'worker'] %}{{ r }}={{ ocp_nodes | dict2items | selectattr('value.role', 'eq', r) | list | length }} {% endfor %}
+  run_once: true

@@ -1,0 +1,19 @@
+---
+- name: Auf install-complete warten (bis ca. 40 Minuten)
+  ansible.builtin.command: >-
+    {{ ocp_bin_dir }}/openshift-install wait-for install-complete
+    --dir {{ ocp_install_dir }} --log-level info
+  register: _done
+  changed_when: false
+
+- name: Zugangsdaten
+  ansible.builtin.debug:
+    msg:
+      - "Konsole: https://console-openshift-console.apps.{{ ocp_cluster_name }}.{{ ocp_base_domain }}"
+      - "kubeconfig: {{ ocp_install_dir }}/auth/kubeconfig"
+      - "kubeadmin-Passwort: {{ ocp_install_dir }}/auth/kubeadmin-password"
+
+- name: Zugangsdaten in Vault ablegen
+  ansible.builtin.include_role:
+    name: vault_secrets
+    tasks_from: store

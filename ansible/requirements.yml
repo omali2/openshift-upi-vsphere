@@ -1,0 +1,10 @@
+---
+# ansible.posix/community.general: Helper-Rolle, version_sort
+# community.hashi_vault: Secrets und Zertifikate aus HashiCorp Vault
+collections:
+  - name: ansible.posix
+    version: ">=1.5.0"
+  - name: community.general
+    version: ">=8.0.0"
+  - name: community.hashi_vault
+    version: ">=6.2.0"

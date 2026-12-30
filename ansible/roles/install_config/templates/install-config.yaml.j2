@@ -1,0 +1,59 @@
+{% set workers = ocp_nodes | dict2items | selectattr('value.role', 'eq', 'worker') | list %}
+apiVersion: v1
+baseDomain: {{ ocp_base_domain }}
+metadata:
+  name: {{ ocp_cluster_name }}
+compute:
+- name: worker
+  architecture: amd64
+  hyperthreading: Enabled
+  # UPI: Worker werden von Terraform angelegt, nicht von der Machine API
+  replicas: 0
+controlPlane:
+  name: master
+  architecture: amd64
+  hyperthreading: Enabled
+  replicas: 3
+networking:
+  networkType: {{ ocp_network_type }}
+  clusterNetwork:
+  - cidr: {{ ocp_cluster_network_cidr }}
+    hostPrefix: {{ ocp_cluster_network_host_prefix }}
+  serviceNetwork:
+  - {{ ocp_service_network_cidr }}
+  machineNetwork:
+  - cidr: {{ ocp_machine_network_cidr }}
+platform:
+  vsphere:
+    # Die Zugangsdaten nutzt OpenShift u. a. für den vSphere-CSI-Treiber
+    vcenters:
+    - server: {{ vsphere_server }}
+      port: 443
+      user: {{ vsphere_user }}
+      password: {{ vsphere_password | to_json }}
+      datacenters:
+      - {{ vsphere_datacenter }}
+    failureDomains:
+    - name: generated-failure-domain
+      region: generated-region
+      zone: generated-zone
+      server: {{ vsphere_server }}
+      topology:
+        datacenter: {{ vsphere_datacenter }}
+        computeCluster: /{{ vsphere_datacenter }}/host/{{ vsphere_cluster }}
+        datastore: /{{ vsphere_datacenter }}/datastore/{{ vsphere_datastore }}
+        networks:
+        - {{ vsphere_network }}
+        folder: /{{ vsphere_datacenter }}/vm/{{ vsphere_folder }}
+{% if vsphere_resource_pool | length > 0 %}
+        resourcePool: /{{ vsphere_datacenter }}/host/{{ vsphere_cluster }}/Resources/{{ vsphere_resource_pool }}
+{% endif %}
+    diskType: thin
+{% if ocp_additional_trust_bundle | default('') | length > 0 %}
+# vCenter-CA und Firmen-CAs (aus Vault): von allen Knoten und Operatoren vertraut
+additionalTrustBundlePolicy: Always
+additionalTrustBundle: |
+  {{ ocp_additional_trust_bundle | indent(2) }}
+{% endif %}
+pullSecret: '{{ _pull_secret }}'
+sshKey: '{{ _ssh_key }}'

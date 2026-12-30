@@ -1,0 +1,52 @@
+---
+- name: Erwartete Knoten ermitteln
+  ansible.builtin.set_fact:
+    _oc: "{{ ocp_bin_dir }}/oc"
+    _expected_nodes: "{{ ocp_nodes | dict2items | rejectattr('value.role', 'eq', 'bootstrap') | list | length }}"
+    _workers: >-
+      {{ ocp_nodes | dict2items | selectattr('value.role', 'in', ['worker', 'infra'])
+         | map(attribute='key') | map('regex_replace', '$', '.' ~ ocp_cluster_name ~ '.' ~ ocp_base_domain) | list }}
+
+- name: Client-CSRs freigeben, bis alle {{ _expected_nodes }} Knoten Ready sind
+  ansible.builtin.shell: |
+    set -o pipefail
+    {{ _oc }} get csr -o go-template='{% raw %}{{range .items}}{{if not .status}}{{.metadata.name}}{{"\n"}}{{end}}{{end}}{% endraw %}' \
+      | while read -r csr; do [ -n "$csr" ] && {{ _oc }} adm certificate approve "$csr" >/dev/null; done; true
+    {{ _oc }} get nodes --no-headers | awk '$2 == "Ready"' | wc -l
+  args:
+    executable: /bin/bash
+  environment:
+    KUBECONFIG: "{{ ocp_install_dir }}/auth/kubeconfig"
+  register: _ready
+  until: _ready.stdout_lines[-1] | default(0) | int >= _expected_nodes | int
+  retries: 90
+  delay: 20
+  changed_when: false
+
+- name: Serving-CSRs der Worker/Infra-Knoten freigeben (kubelet-serving)
+  ansible.builtin.shell: |
+    set -o pipefail
+    {{ _oc }} get csr -o go-template='{% raw %}{{range .items}}{{if not .status}}{{.metadata.name}}{{"\n"}}{{end}}{{end}}{% endraw %}' \
+      | while read -r csr; do [ -n "$csr" ] && {{ _oc }} adm certificate approve "$csr" >/dev/null; done; true
+    {{ _oc }} get csr -o go-template='{% raw %}{{range .items}}{{if eq .spec.signerName "kubernetes.io/kubelet-serving"}}{{if .status.certificate}}{{.spec.username}}{{"\n"}}{{end}}{{end}}{{end}}{% endraw %}' | sort -u
+  args:
+    executable: /bin/bash
+  environment:
+    KUBECONFIG: "{{ ocp_install_dir }}/auth/kubeconfig"
+  register: _serving
+  until: _workers | map('regex_replace', '^', 'system:node:') | difference(_serving.stdout_lines) | length == 0
+  retries: 30
+  delay: 20
+  changed_when: false
+  when: _workers | length > 0
+
+- name: Knotenstatus
+  ansible.builtin.command: "{{ _oc }} get nodes -o wide"
+  environment:
+    KUBECONFIG: "{{ ocp_install_dir }}/auth/kubeconfig"
+  register: _nodes
+  changed_when: false
+
+- name: Knoten
+  ansible.builtin.debug:
+    msg: "{{ _nodes.stdout_lines }}"

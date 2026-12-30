@@ -1,0 +1,85 @@
+---
+- name: Prüfen, ob Ignition schon existiert
+  ansible.builtin.stat:
+    path: "{{ ocp_install_dir }}/bootstrap.ign"
+  register: _ign
+
+- name: Ignition erzeugen
+  when: not _ign.stat.exists or ocp_regenerate_ignition | bool
+  block:
+    - name: Installationsverzeichnis leeren
+      ansible.builtin.file:
+        path: "{{ ocp_install_dir }}"
+        state: absent
+
+    - name: Installationsverzeichnis anlegen
+      ansible.builtin.file:
+        path: "{{ ocp_install_dir }}"
+        state: directory
+        mode: "0750"
+
+    - name: install-config.yaml kopieren (wird von openshift-install verbraucht)
+      ansible.builtin.copy:
+        src: "{{ ocp_work_dir }}/install-config-{{ ocp_cluster_name }}.yaml.bak"
+        dest: "{{ ocp_install_dir }}/install-config.yaml"
+        mode: "0600"
+
+    - name: Manifeste erzeugen
+      ansible.builtin.command: "{{ ocp_bin_dir }}/openshift-install create manifests --dir {{ ocp_install_dir }}"
+      changed_when: true
+
+    - name: Machine-API-Manifeste für Master/Worker entfernen (UPI)
+      ansible.builtin.shell: |
+        rm -f {{ ocp_install_dir }}/openshift/99_openshift-cluster-api_master-machines-*.yaml \
+              {{ ocp_install_dir }}/openshift/99_openshift-cluster-api_worker-machineset-*.yaml \
+              {{ ocp_install_dir }}/openshift/99_openshift-machine-api_master-control-plane-machine-set.yaml
+      changed_when: true
+
+    - name: Master nicht für Workloads einplanen (nur wenn Worker vorhanden)
+      ansible.builtin.replace:
+        path: "{{ ocp_install_dir }}/manifests/cluster-scheduler-02-config.yml"
+        regexp: 'mastersSchedulable: true'
+        replace: 'mastersSchedulable: false'
+      when: ocp_nodes | dict2items | selectattr('value.role', 'in', ['worker', 'infra']) | list | length > 0
+
+    - name: Ignition-Konfiguration erzeugen
+      ansible.builtin.command: "{{ ocp_bin_dir }}/openshift-install create ignition-configs --dir {{ ocp_install_dir }}"
+      changed_when: true
+
+    - name: Zeitpunkt der Erzeugung merken (Zertifikate gelten 24 Stunden)
+      ansible.builtin.copy:
+        content: "{{ now(utc=true, fmt='%s') }}\n"
+        dest: "{{ ocp_install_dir }}/.ignition-created"
+        mode: "0640"
+
+- name: append-bootstrap.ign erzeugen
+  ansible.builtin.template:
+    src: append-bootstrap.ign.j2
+    dest: "{{ ocp_install_dir }}/append-bootstrap.ign"
+    mode: "0640"
+
+- name: bootstrap.ign auf Helper-Webserver kopieren
+  ansible.builtin.copy:
+    src: "{{ ocp_install_dir }}/bootstrap.ign"
+    dest: "{{ helper_webroot }}/bootstrap.ign"
+    mode: "0644"
+    setype: httpd_sys_content_t
+  delegate_to: "{{ item }}"
+  loop: "{{ groups['helper'] | default([]) }}"
+  become: true
+
+- name: Erreichbarkeit der Bootstrap-Ignition prüfen
+  ansible.builtin.uri:
+    url: "{{ ocp_bootstrap_ignition_url }}"
+    method: HEAD
+    status_code: 200
+  register: _url
+  failed_when: false
+
+- name: Hinweis, falls bootstrap.ign nicht erreichbar ist
+  ansible.builtin.fail:
+    msg: >-
+      {{ ocp_bootstrap_ignition_url }} liefert kein HTTP 200 ({{ _url.status | default('keine Antwort') }}).
+      Bitte {{ ocp_install_dir }}/bootstrap.ign auf diesem Webserver ablegen
+      oder die Helper-Rolle verwenden.
+  when: _url.status | default(0) != 200

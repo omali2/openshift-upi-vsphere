@@ -1,0 +1,24 @@
+{{ {
+  "vsphere_server": vsphere_server,
+  "vsphere_user": vsphere_user,
+  "vsphere_allow_unverified_ssl": vsphere_allow_unverified_ssl | bool,
+  "vsphere_datacenter": vsphere_datacenter,
+  "vsphere_cluster": vsphere_cluster,
+  "vsphere_resource_pool": vsphere_resource_pool,
+  "vsphere_datastore": vsphere_datastore,
+  "vsphere_network": vsphere_network,
+  "vsphere_folder": vsphere_folder,
+  "create_folder": vsphere_create_folder | bool,
+  "rhcos_template": vsphere_rhcos_template,
+  "cluster_name": ocp_cluster_name,
+  "base_domain": ocp_base_domain,
+  "ignition_dir": ocp_install_dir,
+  "network": {
+    "gateway": ocp_node_gateway,
+    "netmask": ocp_node_netmask,
+    "dns_servers": ocp_node_dns_servers,
+    "interface": ocp_node_interface
+  },
+  "nodes": ocp_nodes,
+  "role_defaults": ocp_role_defaults
+} | to_nice_json }}

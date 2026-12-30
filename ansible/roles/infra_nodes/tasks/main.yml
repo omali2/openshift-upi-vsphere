@@ -1,0 +1,121 @@
+---
+# Infra-Knoten: eigener MachineConfigPool, Label, Taint und Verlagerung von
+# Router, Image Registry und Monitoring. Läuft nur, wenn es infra-Knoten gibt.
+- name: Infra-Knoten ermitteln
+  ansible.builtin.set_fact:
+    _oc: "{{ ocp_bin_dir }}/oc"
+    _kube_env:
+      KUBECONFIG: "{{ ocp_install_dir }}/auth/kubeconfig"
+    _infra_nodes: >-
+      {{ ocp_nodes | dict2items | selectattr('value.role', 'eq', 'infra')
+         | map(attribute='key') | map('regex_replace', '$', '.' ~ ocp_cluster_name ~ '.' ~ ocp_base_domain) | list }}
+    _infra_tolerations:
+      - { key: node-role.kubernetes.io/infra, value: reserved, effect: NoSchedule }
+      - { key: node-role.kubernetes.io/infra, value: reserved, effect: NoExecute }
+
+- name: Infra-Knoten einrichten
+  when: _infra_nodes | length > 0
+  block:
+    - name: MachineConfigPool "infra" anlegen
+      ansible.builtin.command:
+        cmd: "{{ _oc }} apply -f -"
+        stdin: "{{ lookup('ansible.builtin.template', 'mcp-infra.yaml.j2') }}"
+      environment: "{{ _kube_env }}"
+      register: _mcp
+      changed_when: "'unchanged' not in _mcp.stdout"
+
+    - name: Label node-role.kubernetes.io/infra setzen
+      ansible.builtin.command: "{{ _oc }} label node {{ item }} node-role.kubernetes.io/infra= --overwrite"
+      environment: "{{ _kube_env }}"
+      loop: "{{ _infra_nodes }}"
+      register: _lbl
+      changed_when: "'not labeled' not in _lbl.stdout"
+
+    - name: Worker-Label entfernen (Knoten gehören dann nur zum Pool infra)
+      ansible.builtin.command: "{{ _oc }} label node {{ item }} node-role.kubernetes.io/worker-"
+      environment: "{{ _kube_env }}"
+      loop: "{{ _infra_nodes }}"
+      register: _unlbl
+      changed_when: "'unlabeled' in _unlbl.stdout"
+      failed_when: _unlbl.rc != 0 and 'not found' not in _unlbl.stderr
+      when: ocp_infra_remove_worker_label | bool
+
+    - name: Taint setzen (nur Infra-Workloads)
+      ansible.builtin.command: >-
+        {{ _oc }} adm taint node {{ item }}
+        node-role.kubernetes.io/infra=reserved:NoSchedule
+        node-role.kubernetes.io/infra=reserved:NoExecute --overwrite
+      environment: "{{ _kube_env }}"
+      loop: "{{ _infra_nodes }}"
+      register: _taint
+      changed_when: "'modified' in _taint.stdout or 'tainted' in _taint.stdout"
+      when: ocp_infra_taint | bool
+
+    - name: Router auf Infra-Knoten verlagern
+      ansible.builtin.command: >-
+        {{ _oc }} -n openshift-ingress-operator patch ingresscontroller default --type merge
+        -p '{{ {"spec": {"replicas": [_infra_nodes | length, 3] | min,
+                         "nodePlacement": {"nodeSelector": {"matchLabels": {"node-role.kubernetes.io/infra": ""}},
+                                           "tolerations": _infra_tolerations}}} | to_json }}'
+      environment: "{{ _kube_env }}"
+      register: _router
+      changed_when: "'no change' not in _router.stdout"
+      when: ocp_infra_move_router | bool
+
+    - name: Image Registry auf Infra-Knoten verlagern
+      ansible.builtin.command: >-
+        {{ _oc }} patch configs.imageregistry.operator.openshift.io cluster --type merge
+        -p '{{ {"spec": {"nodeSelector": {"node-role.kubernetes.io/infra": ""},
+                         "tolerations": _infra_tolerations}} | to_json }}'
+      environment: "{{ _kube_env }}"
+      register: _registry
+      changed_when: "'no change' not in _registry.stdout"
+      when: ocp_infra_move_registry | bool
+
+    # Achtung: ersetzt eine vorhandene cluster-monitoring-config komplett
+    - name: Monitoring auf Infra-Knoten verlagern
+      ansible.builtin.command:
+        cmd: "{{ _oc }} apply -f -"
+        stdin: "{{ lookup('ansible.builtin.template', 'cluster-monitoring-config.yaml.j2') }}"
+      environment: "{{ _kube_env }}"
+      register: _mon
+      changed_when: "'unchanged' not in _mon.stdout"
+      when: ocp_infra_move_monitoring | bool
+
+    - name: Warten, bis der Pool "infra" aktualisiert ist
+      ansible.builtin.command: >-
+        {{ _oc }} get mcp infra
+        -o jsonpath='{.status.conditions[?(@.type=="Updated")].status} {.status.machineCount}'
+      environment: "{{ _kube_env }}"
+      register: _mcp_state
+      until: _mcp_state.stdout == ("True " ~ (_infra_nodes | length))
+      retries: 60
+      delay: 20
+      changed_when: false
+
+    - name: Warten, bis die Router auf den Infra-Knoten laufen
+      ansible.builtin.command: >-
+        {{ _oc }} -n openshift-ingress-operator get ingresscontroller default
+        -o jsonpath='{.status.conditions[?(@.type=="Available")].status}'
+      environment: "{{ _kube_env }}"
+      register: _ingress
+      until: _ingress.stdout == "True"
+      retries: 30
+      delay: 20
+      changed_when: false
+
+    - name: Verteilung der Infra-Pods
+      ansible.builtin.shell: |
+        set -o pipefail
+        for ns in openshift-ingress openshift-image-registry openshift-monitoring; do
+          {{ _oc }} -n "$ns" get pods -o wide --no-headers | awk -v ns="$ns" '{print ns, $1, $7}'
+        done
+      args:
+        executable: /bin/bash
+      environment: "{{ _kube_env }}"
+      register: _pods
+      changed_when: false
+
+    - name: Pods (Namespace, Pod, Knoten)
+      ansible.builtin.debug:
+        msg: "{{ _pods.stdout_lines }}"

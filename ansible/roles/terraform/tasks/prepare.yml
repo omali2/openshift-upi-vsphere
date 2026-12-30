@@ -1,0 +1,58 @@
+---
+# Gemeinsame Vorbereitung für apply, plan und destroy
+- name: terraform.auto.tfvars.json aus den Ansible-Variablen erzeugen
+  ansible.builtin.template:
+    src: terraform.auto.tfvars.json.j2
+    dest: "{{ ocp_terraform_dir }}/terraform.auto.tfvars.json"
+    mode: "0640"
+
+# In GitLab (TF_HTTP_ADDRESS gesetzt) liegt der State im GitLab-managed
+# Terraform State, ein State je Cluster. Lokal liegt er unter
+# install/state/<cluster>/terraform.tfstate.
+- name: GitLab-State-Backend verwenden
+  ansible.builtin.copy:
+    dest: "{{ ocp_terraform_dir }}/backend_generated.tf"
+    content: |
+      # Automatisch erzeugt: GitLab-managed Terraform State (HTTP-Backend).
+      # Adresse und Zugang kommen aus den Umgebungsvariablen TF_HTTP_*.
+      terraform {
+        backend "http" {}
+      }
+    mode: "0644"
+  when: lookup('ansible.builtin.env', 'TF_HTTP_ADDRESS') | length > 0
+
+- name: Lokalen State je Cluster verwenden (kein TF_HTTP_ADDRESS)
+  ansible.builtin.copy:
+    dest: "{{ ocp_terraform_dir }}/backend_generated.tf"
+    content: |
+      # Automatisch erzeugt: lokaler State für Cluster {{ cluster }}
+      terraform {
+        backend "local" {
+          path = "{{ ocp_state_dir }}/terraform.tfstate"
+        }
+      }
+    mode: "0644"
+  when: lookup('ansible.builtin.env', 'TF_HTTP_ADDRESS') | length == 0
+
+- name: Verzeichnis für den lokalen State
+  ansible.builtin.file:
+    path: "{{ ocp_state_dir }}"
+    state: directory
+    mode: "0750"
+  when: lookup('ansible.builtin.env', 'TF_HTTP_ADDRESS') | length == 0
+
+- name: Platzhalter für fehlende Ignition-Dateien (nur für plan/destroy ohne Installationsdaten)
+  ansible.builtin.copy:
+    dest: "{{ ocp_install_dir }}/{{ item }}"
+    content: "{}"
+    mode: "0640"
+    force: false
+  loop: [append-bootstrap.ign, master.ign, worker.ign]
+  when: tf_allow_placeholder_ignition | default(false) | bool
+
+- name: terraform init
+  ansible.builtin.command:
+    # -reconfigure: beim Wechsel des Clusters das passende Backend verwenden
+    cmd: terraform init -input=false -no-color -reconfigure
+    chdir: "{{ ocp_terraform_dir }}"
+  changed_when: false

@@ -1,0 +1,15 @@
+---
+# Zeigt, was Terraform in vSphere ändern würde (ohne etwas zu ändern).
+#   ansible-playbook plan.yml -e cluster=dev
+# Erwartet erzeugte Ignition-Dateien (site.yml --tags prereq,ignition).
+- name: Terraform-Plan
+  hosts: installer
+  gather_facts: false
+  roles:
+    - cluster_config
+    - vault_secrets
+  tasks:
+    - name: terraform plan
+      ansible.builtin.include_role:
+        name: terraform
+        tasks_from: plan

@@ -1,0 +1,7 @@
+---
+# Stilregeln, die bei deutschen Task-Namen und Rollen-internen Variablen stören
+skip_list:
+  - var-naming[no-role-prefix]
+  - name[casing]
+  - name[template]
+  - yaml[line-length]

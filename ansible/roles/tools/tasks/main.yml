@@ -1,0 +1,59 @@
+---
+- name: Plattform des Installer-Rechners ermitteln (Linux oder macOS)
+  ansible.builtin.set_fact:
+    _ocp_platform: >-
+      {%- set os = lookup('ansible.builtin.pipe', 'uname -s') -%}
+      {%- set arch = lookup('ansible.builtin.pipe', 'uname -m') -%}
+      {%- if os == 'Darwin' -%}{{ 'mac-arm64' if arch == 'arm64' else 'mac' }}
+      {%- else -%}{{ 'linux-arm64' if arch == 'aarch64' else 'linux' }}{%- endif -%}
+
+- name: Verzeichnisse anlegen
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0750"
+  loop:
+    - "{{ ocp_bin_dir }}"
+    - "{{ ocp_install_dir }}"
+
+- name: openshift-install und oc herunterladen ({{ ocp_release }})
+  ansible.builtin.get_url:
+    url: "https://mirror.openshift.com/pub/openshift-v4/clients/ocp/{{ ocp_release }}/{{ item }}"
+    dest: "{{ ocp_work_dir }}/{{ ocp_release }}-{{ item }}"
+    mode: "0640"
+  loop:
+    - "openshift-install-{{ _ocp_platform }}.tar.gz"
+    - "openshift-client-{{ _ocp_platform }}.tar.gz"
+
+# install/bin/.release merkt sich die entpackte Version. Wechselt ocp_release
+# (oder liegt ein alter Pipeline-Cache vor), wird neu entpackt.
+- name: Entpackte Version lesen
+  ansible.builtin.slurp:
+    src: "{{ ocp_bin_dir }}/.release"
+  register: _bin_release
+  failed_when: false
+
+- name: Archive entpacken
+  ansible.builtin.unarchive:
+    src: "{{ ocp_work_dir }}/{{ ocp_release }}-{{ item.file }}"
+    dest: "{{ ocp_bin_dir }}"
+    include: "{{ item.bins }}"
+  loop:
+    - { file: "openshift-install-{{ _ocp_platform }}.tar.gz", bins: [openshift-install] }
+    - { file: "openshift-client-{{ _ocp_platform }}.tar.gz", bins: [oc, kubectl] }
+  when: (_bin_release.content | default('') | b64decode | trim) != (ocp_release ~ '-' ~ _ocp_platform)
+
+- name: Entpackte Version merken
+  ansible.builtin.copy:
+    content: "{{ ocp_release }}-{{ _ocp_platform }}\n"
+    dest: "{{ ocp_bin_dir }}/.release"
+    mode: "0640"
+
+- name: Version ausgeben
+  ansible.builtin.command: "{{ ocp_bin_dir }}/openshift-install version"
+  register: _ver
+  changed_when: false
+
+- name: Installer-Version
+  ansible.builtin.debug:
+    msg: "{{ _ver.stdout_lines }}"

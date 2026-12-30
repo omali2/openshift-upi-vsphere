@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8"><title>OpenShift-Installer Landschaft</title>
+<meta name="claude:search" content="Erklärseite auf Deutsch zu einem automatischen OpenShift-Installer für vSphere: Architekturbild, Installationsschritte zum Durchklicken, Pipeline-Aktionen, Ansible-Rollen, Cluster-Vergleich, Ports und Ordnerstruktur. Dunkelgrüner Kopf mit Landschaftsplan, darunter weiße Abschnitte. Auch: Architekturübersicht, Landscape, Programmstruktur.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@700&family=Inter:wght@400;600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0b1614);--ink:light-dark(#10201d,#e8f0ee);--mut:light-dark(#4d5f5b,#a5b8b3);--rule:light-dark(#c9d3d0,#2c413c);--pale:light-dark(#eef3f1,#13231f);--g:light-dark(#00463c,#a9dccb);--hot:light-dark(#b8321f,#ff8a77);--sig:#e6f5c8}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:20px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Inter Tight",Inter,system-ui,sans-serif;line-height:1.1;margin:0;text-wrap:balance}
+h1{font-size:clamp(32px,5vw,48px)}h2{font-size:clamp(26px,3.4vw,36px)}h3{font-size:18px}
+p{margin:0;max-width:68ch}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px)}.in{max-width:1240px;margin:auto}
+.top{background:#00463c;color:#fff}.top p{margin-top:12px;color:#d5e6e0}
+section.band+section.band .in{border-top:3px solid var(--g);padding-top:24px}section.band{padding-bottom:12px}
+h2+p{margin:10px 0 22px;color:var(--mut)}
+.map{display:grid;gap:24px;margin-top:26px}
+@media(min-width:1000px){.map{grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);align-items:start}}
+.scroll,pre{overflow-x:auto}svg{display:block;width:100%;min-width:640px;height:auto;font:14px Inter,sans-serif}
+svg .b rect{fill:#0c5c50;stroke:#8fbcb0;stroke-width:1.2}svg text{fill:#fff}svg .s{fill:#c9dfd8;font-size:13px}svg .h{font-weight:600;font-size:15px}
+svg .e path{fill:none;stroke:#8fbcb0;stroke-width:2}svg .e text{fill:#c9dfd8;font-size:13px}
+svg .on rect{fill:#e6f5c8;stroke:#e6f5c8}svg .b.on text{fill:#00352d}svg .e.on path{stroke:#ff6f59;stroke-width:4}svg .e.on text{fill:#fff;font-weight:600}
+.steps{list-style:none;margin:0;padding:0}
+.steps button{all:unset;box-sizing:border-box;display:block;width:100%;padding:9px 12px;min-height:44px;border-top:1px solid #2d7366;cursor:pointer;color:#fff}
+.steps b{display:block}.steps span{color:#d5e6e0;font-size:14.5px;line-height:1.45;display:block}
+.steps button[aria-pressed=true]{background:#e6f5c8;color:#00352d}.steps button[aria-pressed=true] span{color:#24483f}
+.steps button:focus-visible{outline:3px solid #ff6f59;outline-offset:-3px}
+table{border-collapse:collapse;width:100%}th{text-align:left;color:var(--mut);font-weight:600;font-size:14px}
+th,td{padding:9px 14px 9px 0;border-bottom:1px solid var(--rule);vertical-align:top}td:first-child{font-weight:600}
+code{font:.9em ui-monospace,Menlo,monospace;overflow-wrap:anywhere}
+.flow{display:grid;gap:18px}.row{display:grid;grid-template-columns:170px minmax(0,1fr);gap:8px 20px;border-bottom:1px solid var(--rule);padding-bottom:16px}
+.row p{font-size:14.5px;color:var(--mut)}.chain{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.chain i{font-style:normal;background:var(--pale);padding:8px 12px;font-weight:600;font-size:15px}.chain i.m{background:light-dark(#00463c,#e6f5c8);color:light-dark(#fff,#00352d)}
+.phases{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:26px}
+.phases h3{padding-bottom:8px;border-bottom:3px solid var(--g)}dl{margin:0}dt{font-weight:600;margin-top:12px}dd{margin:0;color:var(--mut);font-size:15px}
+.cl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:26px}.cl p{font-size:14.5px;color:var(--mut)}
+.vm{display:grid;grid-template-columns:64px minmax(0,1fr);align-items:center;margin-top:8px;font-size:14.5px}.vm div{display:flex;gap:6px;flex-wrap:wrap}
+.vm u{text-decoration:none;font-size:13px;padding:5px 8px;background:var(--pale)}.vm .master u{background:light-dark(#00463c,#a9dccb);color:light-dark(#fff,#00352d)}.vm .infra u{background:light-dark(#d8ecb0,#e6f5c8);color:#00352d}
+.warn{border-top:6px solid #ff6f59;background:var(--pale);padding:20px;margin:0}.warn li{margin:10px 0;max-width:76ch}.warn ol{padding-left:22px;margin:8px 0 0}
+footer{color:var(--mut);font-size:14px}
+@media(max-width:600px){table{font-size:14px}.row{grid-template-columns:minmax(0,1fr)}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--rule)}.stack td{border:0;padding:2px 0}}
+@media(prefers-reduced-motion:no-preference){svg .b rect,svg .e path{transition:.2s}}
+</style></head><body>
+<div class="band top"><div class="in">
+<h1>So entsteht ein OpenShift-Cluster in vSphere</h1>
+<p>Du startest eine Pipeline in GitLab. Ein Runner in deinem Netz lässt Ansible und Terraform laufen, und die bauen aus einem Red-Hat-Template die virtuellen Maschinen und daraus den Cluster. Tippe auf einen Schritt, um den Weg im Bild zu sehen.</p>
+<div class="map"><div class="scroll" tabindex="0" aria-label="Landschaftsbild, seitlich verschiebbar">
+<svg id="map" viewBox="0 0 770 820" role="img" aria-label="Der Runner holt Jobs aus GitLab und Geheimnisse aus Vault, legt über vCenter VMs an und spricht über den Load Balancer mit dem Cluster.">
+<defs><marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 5L0 10z" fill="#c9dfd8"/></marker></defs>
+<rect x="10" y="510" width="728" height="300" fill="#00352d" stroke="#8fbcb0" stroke-dasharray="6 5"/>
+<g id="edges"></g><g id="boxes"></g>
+<text x="30" y="540" class="h">vSphere</text>
+</svg></div>
+<ol class="steps" id="steps"></ol></div>
+</div></div>
+
+<section class="band"><div class="in"><h2>Die Bausteine in einfachen Worten</h2>
+<p>Jeder Baustein hat genau eine Aufgabe.</p>
+<table class="stack"><thead><tr><th>Baustein</th><th>Was er ist</th><th>Aufgabe in deinem Projekt</th></tr></thead><tbody>
+<tr><td>GitLab</td><td>Ablage für den Code, mit eingebauter Automatik (Pipeline)</td><td>Startet die Jobs und merkt sich im Terraform-State, welche VMs es gibt</td></tr>
+<tr><td>Runner</td><td>Ein Rechner in deinem Netz, der Jobs abholt und ausführt</td><td>Hier laufen Ansible und Terraform. Tag: <code>ocp-vsphere</code></td></tr>
+<tr><td>Ansible</td><td>Arbeitet eine Aufgabenliste der Reihe nach ab</td><td>Der Dirigent: steuert alles, ruft auch Terraform auf</td></tr>
+<tr><td>Terraform</td><td>Legt Infrastruktur nach Beschreibung an</td><td>Erstellt und löscht nur die VMs, sonst nichts</td></tr>
+<tr><td>Vault</td><td>Tresor für Passwörter und Zertifikate</td><td>Liefert vCenter-Passwort, Pull-Secret und SSH-Schlüssel; bekommt am Ende die Zugangsdaten des Clusters</td></tr>
+<tr><td>vCenter</td><td>Verwaltung von vSphere</td><td>Klont die VMs aus dem Template <code>rhcos-4.18-template</code></td></tr>
+<tr><td>DNS</td><td>Telefonbuch: Name zu IP-Adresse</td><td>Muss <code>api</code>, <code>api-int</code>, <code>*.apps</code> und jeden Knoten kennen</td></tr>
+<tr><td>Load Balancer</td><td>Verteilt Anfragen auf mehrere Knoten</td><td>Eingang zum Cluster. Eigenes Gerät oder die Helper-VM</td></tr>
+<tr><td>Helper-VM</td><td>Optionale RHEL-VM</td><td>Load Balancer (HAProxy) und kleiner Webserver (Apache) in einem</td></tr>
+<tr><td>Ignition</td><td>Konfiguration, die eine VM beim ersten Start liest</td><td>Macht aus einer leeren VM einen Cluster-Knoten</td></tr>
+</tbody></table></div></section>
+
+<section class="band"><div class="in"><h2>Ein Cluster besteht aus vier Arten von VMs</h2>
+<p>Bootstrap hilft nur beim Aufbau und wird danach gelöscht. Master steuern den Cluster, Worker tragen deine Anwendungen. Infra-Knoten übernehmen Router, Registry und Monitoring. In den Feldern stehen Nummer und letzte Stelle der IP, zum Beispiel ist „0 · .21“ der Knoten master-0.</p>
+<div class="cl" id="cl"></div>
+<p style="margin-top:18px">Alle Adressen sind private IPs aus dem VLAN des Clusters. Sie sind Beispielwerte, ebenso die Domain <code>example.local</code>.</p></div></section>
+
+<section class="band"><div class="in"><h2>Fünf Aktionen in der GitLab-Pipeline</h2>
+<p>Beim Start wählst du <code>CLUSTER</code> und <code>PIPELINE_ACTION</code>. Dunkle Felder mit ▶ starten erst, wenn du klickst, die anderen laufen von selbst.</p>
+<div class="flow" id="flow"></div></div></section>
+
+<section class="band"><div class="in"><h2>Was Ansible bei der Installation nacheinander tut</h2>
+<p>Das Drehbuch ist <code>ansible/site.yml</code>. Jeder Eintrag ist eine Rolle, also ein Ordner unter <code>ansible/roles/</code>.</p>
+<div class="phases" id="ph"></div></div></section>
+
+<section class="band"><div class="in"><h2>Wer mit wem spricht</h2>
+<p>Diese Verbindungen muss die Firewall erlauben.</p>
+<table class="stack"><thead><tr><th>Von</th><th>Nach</th><th>Port und Zweck</th></tr></thead><tbody>
+<tr><td>Runner</td><td>GitLab, <code>mirror.openshift.com</code></td><td>443: Jobs, State, Werkzeuge</td></tr>
+<tr><td>Runner</td><td>Vault</td><td>8200 (laut Beispieladresse): Geheimnisse lesen, Zugangsdaten ablegen</td></tr>
+<tr><td>Runner</td><td>vCenter</td><td>443: VMs anlegen und löschen</td></tr>
+<tr><td>Runner</td><td>DNS-Server</td><td>53: Namen prüfen</td></tr>
+<tr><td>Runner</td><td>Load Balancer</td><td>6443: Befehle an den Cluster (<code>oc</code>)</td></tr>
+<tr><td>Runner</td><td>Webserver, Helper-VM</td><td>8080: <code>bootstrap.ign</code> prüfen; 22: Helper einrichten</td></tr>
+<tr><td>Bootstrap</td><td>Webserver</td><td>8080: große Ignition-Datei laden</td></tr>
+<tr><td>Knoten</td><td>Load Balancer</td><td>22623: eigene Konfiguration holen; 6443: Cluster-API</td></tr>
+<tr><td>Knoten</td><td>vCenter</td><td>443: Storage-Volumes anlegen (CSI-Treiber)</td></tr>
+<tr><td>Knoten</td><td><code>quay.io</code>, <code>registry.redhat.io</code></td><td>443: Container-Images laden</td></tr>
+<tr><td>Dein Browser</td><td>Load Balancer</td><td>80 und 443: Konsole und Anwendungen</td></tr>
+</tbody></table></div></section>
+
+<section class="band"><div class="in"><h2>Die Ordner im Projekt</h2>
+<p>Im Alltag arbeitest du fast nur in <code>clusters/</code>.</p>
+<table class="stack"><thead><tr><th>Ort</th><th>Inhalt</th><th>Wann du ihn anfasst</th></tr></thead><tbody>
+<tr><td><code>clusters/</code></td><td>Eine Datei je Cluster: Knoten, IPs, DNS, Netz, Version, Storage</td><td>Neuer Cluster, Knoten dazu oder weg</td></tr>
+<tr><td><code>ansible/inventory/group_vars/all/main.yml</code></td><td>Werte, die für alle Cluster gelten</td><td>Einmal: vCenter-Adresse und Benutzer</td></tr>
+<tr><td><code>ansible/*.yml</code></td><td>Die Drehbücher: <code>site</code>, <code>plan</code>, <code>scale</code>, <code>upgrade</code>, <code>destroy</code></td><td>Nur zum Starten von Hand</td></tr>
+<tr><td><code>ansible/roles/</code></td><td>16 Rollen, je eine Teilaufgabe</td><td>Wenn sich der Ablauf ändern soll</td></tr>
+<tr><td><code>terraform/</code></td><td>Beschreibung der VMs; <code>modules/rhcos-vm/</code> ist eine einzelne VM</td><td>Selten, etwa für andere VM-Hardware</td></tr>
+<tr><td><code>.gitlab-ci.yml</code></td><td>Die Pipeline mit allen Jobs</td><td>Neuen Cluster bei <code>CLUSTER</code> eintragen</td></tr>
+<tr><td><code>ci/</code></td><td>Werkzeug-Image und Vorbereitung für jeden Job</td><td>Andere Terraform- oder Ansible-Version</td></tr>
+<tr><td><code>docs/</code>, <code>README.md</code></td><td>Voraussetzungen, Vault-Einrichtung, Anleitung</td><td>Zum Nachlesen</td></tr>
+<tr><td><code>install/</code></td><td>Entsteht beim Lauf: Ignition, kubeconfig, Werkzeuge</td><td>Nie einchecken, enthält Geheimnisse</td></tr>
+</tbody></table>
+<p style="margin-top:18px">Bei gleichen Variablen gewinnt die Cluster-Datei gegen <code>main.yml</code>.</p></div></section>
+
+<section class="band" style="padding-bottom:40px"><div class="in"><h2>Vor dem ersten Start</h2><p>Das macht die Automatik nicht für dich.</p>
+<div class="warn"><h3>Vier Dinge müssen stehen</h3><ol>
+<li><b>Helper-VM eintragen.</b> In allen vier Cluster-Dateien ist <code>helper_hosts</code> leer. Der Job <code>prepare</code> erzeugt <code>bootstrap.ign</code> und prüft sofort, ob der Webserver sie ausliefert. Ohne Helper legt sie dort niemand ab, und der Job bricht ab. Liegt dort noch eine alte Datei, läuft er mit der falschen weiter.</li>
+<li><b>Echte Werte statt Beispiele:</b> IPs, Domain, VLAN, Datastore und vCenter-Adresse.</li>
+<li><b>DNS-Einträge und RHCOS-Template</b> anlegen. Der Template-Name muss genau zur Cluster-Datei passen.</li>
+<li><b>Runner und Vault</b> einrichten, in GitLab <code>VAULT_ADDR</code> setzen und das Job-Timeout auf mindestens 5 Stunden stellen.</li>
+</ol></div>
+<footer style="margin-top:24px">Stand: 30. Dezember 2026, gelesen aus dem Projektordner <code>openshift-upi-vsphere</code>.</footer></div></section>
+<script>{
+const $=i=>document.getElementById(i);
+const B={du:[10,20,110,90,'Du','im Browser'],gl:[240,20,290,90,'GitLab','Code, Pipeline,|Image, Terraform-State'],rh:[620,20,140,90,'Red Hat','Werkzeuge,|Images'],
+va:[10,190,150,95,'Vault','Passwörter,|Zertifikate'],ru:[270,190,230,95,'Runner','Ansible steuert,|Terraform baut VMs'],dn:[600,190,130,95,'DNS','Namen zu IPs'],
+vc:[10,380,190,75,'vCenter','verwaltet vSphere'],lb:[290,380,290,75,'Load Balancer','eigenes Gerät oder Helper-VM'],br:[640,380,98,75,'Browser','Konsole'],
+te:[30,570,150,95,'Template','RHCOS 4.18,|fertige Vorlage'],bo:[258,570,106,95,'Bootstrap','nur beim|Aufbau'],ma:[376,570,106,95,'Master','immer 3'],inf:[494,570,106,95,'Infra','0 bis 3'],wo:[612,570,108,95,'Worker','2 bis 4'],
+ds:[258,725,462,65,'Datastore','VM-Festplatten und Volumes']};
+const E={a:['M120 65H236','startet',178,55],b:['M385 190V114','holt Jobs',395,157,'start'],c:['M270 237H164','Geheimnisse',217,227],e:['M500 237H596','prüft Namen',549,227],
+d:['M470 190V150H660V114','lädt Werkzeuge',560,142],f:['M300 285V335H105V376','legt VMs an',200,326],g:['M435 285V376','oc-Befehle, Port 6443',445,336,'start'],
+v:['M105 455V506','',0,0],t:['M180 617H254','klont',215,607],k:['M311 570V459','Ignition',303,498,'end'],h:['M435 455V540H429V566M435 540H547V566M547 540H666V566','verteilt',445,498,'start'],
+i:['M720 617H750V114','lädt Images',742,490,'end'],s:['M547 665V721','speichert',557,698,'start'],m:['M640 417H584','443',612,407]};
+$('boxes').innerHTML=Object.entries(B).map(([k,[x,y,w,h,t,s]])=>`<g class="b" id="n-${k}"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="4" ${k=='bo'?'stroke-dasharray="5 4"':''}/><text class="h" x="${x+12}" y="${y+27}">${t}</text>${s.split('|').map((l,i)=>`<text class="s" x="${x+12}" y="${y+48+i*18}">${l}</text>`).join('')}</g>`).join('');
+$('edges').innerHTML=Object.entries(E).map(([k,[p,t,x,y,a]])=>`<g class="e" id="n-${k}"><path d="${p}" marker-end="url(#ar)"/><text x="${x}" y="${y}" text-anchor="${a||'middle'}">${t}</text></g>`).join('');
+const S=[['Du startest die Pipeline','Auswahl in GitLab: welcher Cluster, welche Aktion.','du a gl'],
+['Der Runner holt den Job ab','Die Verbindung geht immer vom Runner aus. Er startet den Werkzeug-Container.','gl b ru'],
+['Geheimnisse aus Vault holen','Der Job weist sich mit einem kurzlebigen Token aus. dev kommt nicht an prod.','ru c va'],
+['Prüfen und vorbereiten','DNS prüfen, openshift-install und oc laden, Ignition-Dateien erzeugen.','ru e dn d rh'],
+['VMs anlegen','Du prüfst den Plan und klickst ▶. Terraform lässt vCenter das Template klonen, jede VM bekommt ihre feste IP.','ru f vc v te t bo ma inf wo'],
+['Bootstrap baut den Anfang','Die Bootstrap-VM lädt ihre Ignition vom Webserver und startet die Master. Danach wird sie gelöscht.','bo k lb ma'],
+['Der Cluster wächst zusammen','Der Runner lässt Worker und Infra zu und wartet, bis alles bereit ist. Die Zugangsdaten gehen an Vault.','ru g lb h ma inf wo i rh c va'],
+['Storage einrichten','thin-csi wird Standard, die Image-Registry bekommt ein eigenes Volume.','ru g lb ma inf wo s ds'],
+['Konsole öffnen','Dein Browser erreicht den Cluster über den Load Balancer.','br m lb h inf wo']];
+$('steps').innerHTML=S.map(([a,b],i)=>`<li><button id="st${i}" aria-pressed="false"><b>${i+1}. ${a}</b><span>${b}</span></button></li>`).join('');
+const pick=n=>{document.querySelectorAll('#map .on').forEach(x=>x.classList.remove('on'));S[n][2].split(' ').forEach(k=>$('n-'+k).classList.add('on'));S.forEach((_,i)=>$('st'+i).setAttribute('aria-pressed',i==n))};
+S.forEach((_,i)=>$('st'+i).addEventListener('click',()=>pick(i)));pick(4);
+const C=[['dev','10.10.110',0,2,'Entwicklung'],['test','10.10.120',0,3,'Tests'],['schulung','10.10.130',0,3,'Kurse'],['prod','10.10.140',3,4,'Produktion']];
+$('cl').innerHTML=C.map(([n,net,f,w])=>`<div><h3>${n}</h3><p>Netz ${net}.0/24, OpenShift 4.18.12</p>${[['Master','master',3,21],['Infra','infra',f,41],['Worker','worker',w,51]].map(([t,c,k,s])=>`<div class="vm"><span>${t}</span><div class="${c}">${k?Array.from({length:k},(_,i)=>`<u>${i} · .${s+i}</u>`).join(''):'keine'}</div></div>`).join('')}</div>`).join('');
+const F=[['install','Cluster neu bauen',['prepare','plan','▶ install','storage'],'▶ innerhalb von 23 Stunden klicken, sonst laufen die Ignition-Zertifikate ab.'],
+['scale','Knoten hinzufügen oder entfernen',['scale-plan','▶ scale'],'Vorher die Zeile in der Cluster-Datei ergänzen oder löschen. Master bleiben immer drei.'],
+['upgrade','OpenShift aktualisieren',['upgrade-check','▶ upgrade'],'Legt zuerst ein etcd-Backup an, also eine Sicherung des Cluster-Zustands.'],
+['storage','Zertifikate, Infra und Storage neu einstellen',['storage'],'Läuft direkt los, ohne ▶.'],
+['destroy','Alle VMs des Clusters löschen',['▶ destroy'],'Nur wenn CONFIRM_DESTROY den Clusternamen enthält. Nicht umkehrbar.']];
+$('flow').innerHTML=F.map(([n,d,j,t])=>`<div class="row"><div><h3>${n}</h3><p>${d}</p></div><div><div class="chain">${j.map(x=>`<i class="${x[0]=='▶'?'m':''}">${x}</i>`).join('<span aria-hidden="true">→</span>')}</div><p style="margin-top:8px">${t}</p></div></div>`).join('');
+const P=[['Vorbereiten',[['cluster_config','lädt die Cluster-Datei, baut die Knotenliste'],['vault_secrets','holt Geheimnisse aus Vault'],['helper','richtet Load Balancer und Webserver ein, falls eingetragen'],['prerequisites','prüft Pflichtwerte und DNS'],['tools','lädt openshift-install und oc'],['install_config','schreibt die Bauanleitung install-config.yaml'],['ignition','erzeugt daraus die Startdateien der VMs']]],
+['Bauen',[['terraform','klont Bootstrap, Master, Infra und Worker'],['bootstrap','wartet, bis die Master übernehmen'],['helper','nimmt Bootstrap aus dem Load Balancer'],['terraform','löscht die Bootstrap-VM'],['csr_approve','bestätigt die Ausweise (CSRs) der neuen Knoten'],['install_complete','wartet auf den fertigen Cluster, legt Zugangsdaten in Vault ab']]],
+['Einrichten',[['certificates','setzt ein eigenes Zertifikat ein, falls gewünscht'],['infra_nodes','verlegt Router, Registry und Monitoring auf Infra-Knoten'],['storage','stellt thin-csi und die Registry ein und testet ein Volume']]],
+['Später im Betrieb',[['node_scale','vergleicht Datei und Cluster, ergänzt oder entfernt Knoten'],['cluster_upgrade','prüft die Gesundheit und führt das Update durch']]]];
+$('ph').innerHTML=P.map(([t,r])=>`<div><h3>${t}</h3><dl>${r.map(([a,b])=>`<dt><code>${a}</code></dt><dd>${b}</dd>`).join('')}</dl></div>`).join('');
+}</script></body></html>

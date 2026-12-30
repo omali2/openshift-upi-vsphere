@@ -18,6 +18,9 @@ CA-Zertifikate, Ingress-Zertifikat) kommen aus **HashiCorp Vault**. Nach der
 Installation werden kubeconfig und kubeadmin-Passwort dort abgelegt.
 Einrichtung: [docs/vault.md](docs/vault.md).
 
+**Neu hier?** Schaubilder und Erklärungen in einfachen Worten:
+[docs/uebersicht.md](docs/uebersicht.md).
+
 Ausführen lässt sich alles **lokal** (Mac/Linux, Abschnitt *Anleitung*) oder
 als **GitLab-Pipeline** (Abschnitt *GitLab-Pipeline*).
 
@@ -55,6 +58,7 @@ ansible-playbook site.yml -e cluster=dev
 │   ├── test.yml
 │   ├── schulung.yml
 │   └── prod.yml
+├── docs/uebersicht.md              Schaubilder: Landschaft, Ablauf, Ordner (auch als .html)
 ├── docs/voraussetzungen.md          DNS, Load Balancer, vSphere, Rechte
 ├── docs/vault.md                    HashiCorp Vault: Pfade, Policies, Anmeldung
 ├── terraform/

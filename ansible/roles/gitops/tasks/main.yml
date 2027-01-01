@@ -1,0 +1,16 @@
+---
+# Verbindet Argo CD (OpenShift GitOps) mit GitLab und legt das ApplicationSet an.
+# Argo CD sucht danach selbst in GitLab und legt die Applications an.
+- name: Hilfsvariablen
+  ansible.builtin.set_fact:
+    _oc: "{{ ocp_bin_dir }}/oc"
+    _kube_env:
+      KUBECONFIG: "{{ ocp_install_dir }}/auth/kubeconfig"
+
+- name: Image-Pull-Secret der GitLab-Registry
+  ansible.builtin.include_tasks: pull_secret.yml
+  when: gitlab_pull_secret | length > 0
+
+- name: Argo CD und ApplicationSet
+  ansible.builtin.include_tasks: appset.yml
+  when: ocp_gitops_enabled | bool

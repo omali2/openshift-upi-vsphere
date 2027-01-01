@@ -156,3 +156,13 @@ ocp_extra_storage_classes: []
 # Wirkt nur, wenn unter Punkt 5 Infra-Knoten eingetragen sind.
 ocp_infra_taint: true                 # nur Infra-Dienste laufen dort
 ocp_infra_remove_worker_label: true   # zählen nicht als Worker
+
+# --- 9. Operatoren und GitOps ----------------------------------------
+# Ohne Angabe wird nur OpenShift GitOps (Argo CD) installiert. Argo CD holt die
+# Anwendungen aus GitLab, die Zugangsdaten stehen in Vault (docs/gitops.md).
+# ocp_operators:
+#   - openshift-gitops-operator
+#   - openshift-pipelines-operator-rh
+#   - openshift-cert-manager-operator
+# ocp_gitops_repo_path: "clusters/{{ cluster }}/*"   # Ordner im GitOps-Repository
+# ocp_gitops_enabled: false                          # Argo CD ohne GitLab-Anbindung

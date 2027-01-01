@@ -46,6 +46,8 @@ ansible-playbook site.yml -e cluster=dev
       install_complete  openshift-install wait-for install-complete
       infra_nodes       Infra-Knoten: MachineConfigPool, Label, Taint, Router/Registry/Monitoring verlagern
       storage           vSphere CSI prüfen, Default-StorageClass, Registry-PVC, Funktionstest
+      operators         Operatoren installieren (OpenShift GitOps u. a.)
+      gitops            Argo CD mit GitLab verbinden, ApplicationSet anlegen
 ```
 
 ## Verzeichnisstruktur
@@ -89,7 +91,7 @@ ansible-playbook site.yml -e cluster=dev
     └── roles/ cluster_config, prerequisites, tools, install_config, ignition,
                terraform, bootstrap, csr_approve, install_complete,
                infra_nodes, storage, helper, node_scale, cluster_upgrade,
-               vault_secrets, certificates
+               vault_secrets, certificates, operators, gitops
 ```
 
 Erzeugte Dateien landen je Cluster in `install/<cluster>/` (kubeconfig,
@@ -334,7 +336,7 @@ Bricht ein Schritt ab, kann das Playbook einfach erneut gestartet werden
 oder ab einer Phase weiterlaufen, z. B.:
 
 ```bash
-ansible-playbook site.yml -e cluster=dev --tags csr,complete,certs,infra,storage
+ansible-playbook site.yml -e cluster=dev --tags csr,complete,certs,infra,storage,operators,gitops
 ```
 
 ### Schritt 10: Ergebnis prüfen und anmelden
@@ -384,7 +386,7 @@ was am Cluster etwas tut, startest du über
 | Variable | Werte | Bedeutung |
 |---|---|---|
 | `CLUSTER` | `dev`, `test`, `schulung`, `prod` | Welcher Cluster (Datei `clusters/<name>.yml`) |
-| `PIPELINE_ACTION` | `install`, `scale`, `upgrade`, `storage`, `destroy` | Was gemacht wird |
+| `PIPELINE_ACTION` | `install`, `scale`, `upgrade`, `storage`, `operators`, `destroy` | Was gemacht wird |
 | `UPGRADE_TYPE` | `patch`, `minor` | nur für `upgrade` |
 | `UPGRADE_VERSION` | z. B. `4.18.20` | nur für `upgrade`, leer = neueste verfügbare Version |
 | `UPGRADE_ACK` | `false`, `true` | nur für `upgrade minor`: Admin-Acks bestätigen |
@@ -396,16 +398,17 @@ startest:
 
 | `PIPELINE_ACTION` | Prüfjob (automatisch) | Ausführung (manuell ▶) | Danach |
 |---|---|---|---|
-| `install` | `prepare` (Ignition), `plan` (terraform plan) | `install` (bis 3 h) | `storage` (Infra, Storage) |
+| `install` | `prepare` (Ignition), `plan` (terraform plan) | `install` (bis 3 h) | `storage` (Infra, Storage), `operators` (Operatoren, GitOps) |
 | `scale` | `scale-plan`: welche Knoten dazukommen/wegfallen, terraform plan | `scale` (bis 2 h) | |
 | `upgrade` | `upgrade-check`: Gesundheit, Zielversion, Admin-Acks | `upgrade` (bis 5 h) | |
 | `storage` | | `storage` läuft direkt | |
+| `operators` | | `operators` läuft direkt | |
 | `destroy` | | `destroy` | |
 
 Jeder Cluster hat einen eigenen Terraform-State (`<cluster>`), eine eigene
 GitLab-Umgebung (`ocp/<cluster>`) und eine eigene Sperre, sodass nie zwei
-Jobs gleichzeitig am selben Cluster arbeiten. `scale`, `upgrade` und
-`storage` holen die kubeconfig des Clusters aus Vault
+Jobs gleichzeitig am selben Cluster arbeiten. `scale`, `upgrade`,
+`storage` und `operators` holen die kubeconfig des Clusters aus Vault
 (`secret/openshift/<cluster>/credentials`, wird von `install` geschrieben).
 
 **Wichtig:** `install` muss innerhalb von 23 Stunden nach `prepare` gestartet
@@ -675,6 +678,16 @@ Verlagerung von Router, Image Registry und Monitoring dorthin.
 | `ocp_registry_storage_size` | `100Gi` | Größe des Registry-PVC |
 | `ocp_storage_smoke_test` | `true` | Test-PVC mit Pod anlegen, auf `Bound` warten, wieder löschen |
 
+### Operatoren und GitOps
+
+Alle Einstellungen: [docs/gitops.md](docs/gitops.md)
+
+| Variable | Standard | Beschreibung |
+|---|---|---|
+| `ocp_operators` | `[openshift-gitops-operator]` | Operatoren, die nach dem Storage installiert werden |
+| `ocp_gitops_source` | `auto` | `repo` = ein GitOps-Repository, `group` = alle Repositories einer GitLab-Gruppe |
+| `vault_gitlab_path`, `ocp_gitlab_vault_keys` | leer, `gitlab_*` | wo die GitLab-Angaben in Vault stehen |
+
 ### Secrets und Zertifikate
 
 | Variable | Standard | Beschreibung |
@@ -735,6 +748,7 @@ ansible-playbook site.yml -e cluster=dev --tags csr         # CSRs freigeben
 ansible-playbook site.yml -e cluster=dev --tags certs       # Ingress-Zertifikat aus Vault einspielen
 ansible-playbook site.yml -e cluster=dev --tags infra       # Infra-Knoten einrichten
 ansible-playbook site.yml -e cluster=dev --tags storage     # Storage erneut anwenden
+ansible-playbook site.yml -e cluster=dev --tags operators,gitops  # Operatoren, Argo CD mit GitLab
 ansible-playbook plan.yml -e cluster=dev                    # terraform plan anzeigen
 ansible-playbook scale.yml -e cluster=dev -e scale_mode=plan  # Knotenänderung prüfen
 ansible-playbook scale.yml -e cluster=dev                   # Knoten hinzufügen/entfernen

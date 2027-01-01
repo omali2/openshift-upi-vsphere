@@ -7,7 +7,8 @@
 #
 # Schlüssel: vsphere_password, pull_secret, ssh_public_key,
 #            helper_ssh_private_key, vsphere_ca_cert, additional_trust_bundle,
-#            ingress_cert, ingress_key, ingress_ca
+#            ingress_cert, ingress_key, ingress_ca,
+#            gitlab_* (siehe ocp_gitlab_vault_keys)
 - name: Secrets aus HashiCorp Vault
   when: ocp_secrets_backend == 'hashicorp_vault'
   module_defaults:
@@ -59,9 +60,27 @@
           Policy und Pfade prüfen, siehe docs/vault.md.
         quiet: true
 
+    - name: GitLab-Angaben aus eigenem Pfad lesen ({{ vault_gitlab_path }})
+      community.hashi_vault.vault_kv2_get:
+        engine_mount_point: "{{ vault_kv_mount }}"
+        path: "{{ vault_gitlab_path }}"
+      register: _vault_gitlab
+      failed_when: false
+      no_log: true
+      when: vault_gitlab_path | length > 0
+
+    - name: Pfad mit den GitLab-Angaben muss lesbar sein
+      ansible.builtin.assert:
+        that: _vault_gitlab.secret is defined
+        fail_msg: "{{ vault_kv_mount }}/{{ vault_gitlab_path }} ist nicht lesbar: {{ _vault_gitlab.msg | default('') }}"
+        quiet: true
+      when: vault_gitlab_path | length > 0
+
     - name: Secrets zusammenführen
       ansible.builtin.set_fact:
-        _vs: "{{ _vault_common.secret | default({}) | combine(_vault_cluster.secret | default({})) }}"
+        _vs: >-
+          {{ _vault_common.secret | default({}) | combine(_vault_gitlab.secret | default({}))
+             | combine(_vault_cluster.secret | default({})) }}
         _secrets_dir: "{{ ocp_work_dir }}/.secrets/{{ cluster }}"
       no_log: true
 
@@ -163,6 +182,21 @@
         _ingress_key: "{{ _pki.data.data.private_key }}"
         _ingress_ca: "{{ (_pki.data.data.ca_chain | default([_pki.data.data.issuing_ca])) | join('\n') }}"
       when: ocp_ingress_cert_source == 'pki'
+      no_log: true
+
+    # --- GitLab-Zugang für GitOps ------------------------------------------------
+    - name: GitLab-Angaben übernehmen
+      ansible.builtin.set_fact:
+        gitlab_url: "{{ _vs[_k.url] | default(gitlab_url) }}"
+        gitlab_repo_url: "{{ _vs[_k.repo_url] | default(gitlab_repo_url) }}"
+        gitlab_group: "{{ _vs[_k.group] | default(gitlab_group) | string }}"
+        gitlab_username: "{{ _vs[_k.username] | default(gitlab_username) }}"
+        gitlab_token: "{{ _vs[_k.token] | default(gitlab_token) }}"
+        gitlab_pull_secret: "{{ _vs[_k.pull_secret] | default(gitlab_pull_secret) }}"
+        # Ohne eigenes Feld gilt die Firmen-CA. Leeres Feld = öffentliches Zertifikat.
+        gitlab_ca_cert: "{{ _vs[_k.ca_cert] | default(gitlab_ca_cert or _vs.additional_trust_bundle | default('')) }}"
+      vars:
+        _k: "{{ ocp_gitlab_vault_keys }}"
       no_log: true
 
     # --- kubeconfig für Folgeläufe (scale, upgrade, storage) ---------------------

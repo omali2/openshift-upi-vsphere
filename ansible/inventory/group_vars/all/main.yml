@@ -106,6 +106,50 @@ ocp_registry_storage_class: "{{ ocp_default_storage_class }}"
 # Test-PVC mit Pod anlegen und wieder löschen, um CSI zu prüfen
 ocp_storage_smoke_test: true
 
+# --- Operatoren ----------------------------------------------------------------
+# Welche Operatoren nach dem Storage installiert werden. Je Cluster änderbar:
+# ocp_operators in clusters/<name>.yml ersetzt die ganze Liste.
+ocp_operators:
+  - openshift-gitops-operator            # Argo CD
+#  - openshift-pipelines-operator-rh     # Tekton-Pipelines
+#  - openshift-cert-manager-operator     # Zertifikate automatisch ausstellen
+#  - web-terminal                        # Terminal in der Weboberfläche
+
+# Besondere Einstellungen je Operator. Ohne Eintrag gilt: Namespace
+# openshift-operators, Standard-Channel, Katalog redhat-operators.
+ocp_operator_catalog:
+  openshift-gitops-operator: { namespace: openshift-gitops-operator, channel: latest }
+  openshift-cert-manager-operator: { namespace: cert-manager-operator, channel: stable-v1 }
+# Eigene Ergänzungen, z. B. in der Cluster-Datei (scope: own = nur eigener Namespace)
+ocp_operator_catalog_extra: {}
+#  mein-operator: { namespace: mein-namespace, channel: stable, source: certified-operators, scope: own }
+
+# --- GitOps: Argo CD holt Anwendungen aus GitLab -------------------------------
+# Siehe docs/gitops.md. Nur mit openshift-gitops-operator in ocp_operators.
+ocp_gitops_enabled: "{{ 'openshift-gitops-operator' in ocp_operators }}"
+# repo:  ein GitOps-Repository, jeder Ordner ist eine Anwendung
+# group: jedes Repository einer GitLab-Gruppe ist eine Anwendung
+# auto:  repo, wenn gitlab_repo_url in Vault steht, sonst group
+ocp_gitops_source: auto
+ocp_gitops_name: gitlab-apps               # Name von AppProject und ApplicationSet
+ocp_gitops_repo_path: "clusters/{{ cluster }}/*"   # bei repo: Ordner der Anwendungen
+ocp_gitops_revision: HEAD                  # bei repo: Branch oder Tag (HEAD = Standard-Branch)
+ocp_gitops_group_path: "deploy/{{ cluster }}"      # bei group: Ordner im Repository der Anwendung
+ocp_gitops_interval: 180                   # Sekunden zwischen zwei Abfragen von GitLab
+ocp_gitops_prune: true                     # in GitLab gelöschte Objekte auch im Cluster löschen
+ocp_gitops_self_heal: true                 # Änderungen von Hand zurücksetzen
+ocp_gitops_delete_removed_apps: false      # true: verschwindet eine ganze Anwendung, wird sie auch im Cluster gelöscht
+ocp_gitops_denied_namespaces: ["openshift", "openshift-*", "kube-*", "default", "cert-manager*"]
+
+# GitLab-Zugang: aus HashiCorp Vault, sonst aus vault.yml oder CI-Variablen
+gitlab_url: "{{ vault_gitlab_url | default(lookup('ansible.builtin.env', 'OCP_GITLAB_URL'), true) }}"
+gitlab_repo_url: "{{ vault_gitlab_repo_url | default(lookup('ansible.builtin.env', 'OCP_GITLAB_REPO_URL'), true) }}"
+gitlab_group: "{{ vault_gitlab_group | default(lookup('ansible.builtin.env', 'OCP_GITLAB_GROUP'), true) }}"
+gitlab_username: "{{ vault_gitlab_username | default(lookup('ansible.builtin.env', 'OCP_GITLAB_USERNAME'), true) | default('argocd', true) }}"
+gitlab_token: "{{ vault_gitlab_token | default(lookup('ansible.builtin.env', 'OCP_GITLAB_TOKEN'), true) }}"
+gitlab_pull_secret: "{{ vault_gitlab_pull_secret | default('') }}"
+gitlab_ca_cert: "{{ vault_gitlab_ca_cert | default('') }}"
+
 # --- Helper (optional) -----------------------------------------------------
 # Helper-VMs je Cluster: helper_hosts in der Cluster-Datei
 helper_hosts: []
@@ -123,6 +167,19 @@ vault_kv_mount: secret
 vault_common_path: openshift/common              # für alle Cluster gleich
 vault_cluster_path: "openshift/{{ cluster }}"     # je Cluster, überschreibt common
 vault_credentials_path: "openshift/{{ cluster }}/credentials"   # kubeconfig wird hierhin geschrieben
+
+# GitLab-Angaben für GitOps. Stehen sie nicht in common oder beim Cluster, hier
+# den eigenen Pfad im Mount angeben, z. B. openshift/gitlab
+vault_gitlab_path: ""
+# Feldnamen in Vault. Heißen sie dort anders, nur hier rechts ändern.
+ocp_gitlab_vault_keys:
+  url: gitlab_url
+  repo_url: gitlab_repo_url
+  group: gitlab_group
+  username: gitlab_username
+  token: gitlab_token
+  pull_secret: gitlab_pull_secret
+  ca_cert: gitlab_ca_cert
 
 # Anmeldung: in GitLab per JWT (VAULT_ID_TOKEN), lokal per Token
 # (VAULT_TOKEN oder ~/.vault-token nach "vault login")

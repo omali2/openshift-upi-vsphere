@@ -23,6 +23,7 @@ Schlüssel in `common` bzw. `<cluster>`:
 | `vsphere_ca_cert` | empfohlen | Root-CA des vCenter (PEM). Terraform vertraut ihr, und sie kommt als `additionalTrustBundle` in den Cluster |
 | `additional_trust_bundle` | optional | weitere Firmen-CAs (PEM), ebenfalls in `additionalTrustBundle` |
 | `ingress_cert`, `ingress_key`, `ingress_ca` | bei `ocp_ingress_cert_source: kv` | Wildcard-Zertifikat `*.apps.<cluster>.<domain>`, Schlüssel und ausstellende CA (PEM) |
+| `gitlab_*` | für GitOps | GitLab-Adresse, Token und Pull-Secret, siehe [gitops.md](gitops.md) |
 
 Mit `ocp_ingress_cert_source: pki` stellt die Vault-PKI (`pki/issue/openshift-ingress`)
 das Wildcard-Zertifikat bei jedem Lauf der Phase `certs` neu aus.

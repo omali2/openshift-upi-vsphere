@@ -76,7 +76,7 @@ footer{color:var(--mut);font-size:14px}
 <div class="cl" id="cl"></div>
 <p style="margin-top:18px">Alle Adressen sind private IPs aus dem VLAN des Clusters. Sie sind Beispielwerte, ebenso die Domain <code>example.local</code>.</p></div></section>
 
-<section class="band"><div class="in"><h2>Fünf Aktionen in der GitLab-Pipeline</h2>
+<section class="band"><div class="in"><h2>Sechs Aktionen in der GitLab-Pipeline</h2>
 <p>Beim Start wählst du <code>CLUSTER</code> und <code>PIPELINE_ACTION</code>. Dunkle Felder mit ▶ starten erst, wenn du klickst, die anderen laufen von selbst.</p>
 <div class="flow" id="flow"></div></div></section>
 
@@ -150,15 +150,16 @@ const pick=n=>{document.querySelectorAll('#map .on').forEach(x=>x.classList.remo
 S.forEach((_,i)=>$('st'+i).addEventListener('click',()=>pick(i)));pick(4);
 const C=[['dev','10.10.110',0,2,'Entwicklung'],['test','10.10.120',0,3,'Tests'],['schulung','10.10.130',0,3,'Kurse'],['prod','10.10.140',3,4,'Produktion']];
 $('cl').innerHTML=C.map(([n,net,f,w])=>`<div><h3>${n}</h3><p>Netz ${net}.0/24, OpenShift 4.18.12</p>${[['Master','master',3,21],['Infra','infra',f,41],['Worker','worker',w,51]].map(([t,c,k,s])=>`<div class="vm"><span>${t}</span><div class="${c}">${k?Array.from({length:k},(_,i)=>`<u>${i} · .${s+i}</u>`).join(''):'keine'}</div></div>`).join('')}</div>`).join('');
-const F=[['install','Cluster neu bauen',['prepare','plan','▶ install','storage'],'▶ innerhalb von 23 Stunden klicken, sonst laufen die Ignition-Zertifikate ab.'],
+const F=[['install','Cluster neu bauen',['prepare','plan','▶ install','storage','operators'],'▶ innerhalb von 23 Stunden klicken, sonst laufen die Ignition-Zertifikate ab.'],
 ['scale','Knoten hinzufügen oder entfernen',['scale-plan','▶ scale'],'Vorher die Zeile in der Cluster-Datei ergänzen oder löschen. Master bleiben immer drei.'],
 ['upgrade','OpenShift aktualisieren',['upgrade-check','▶ upgrade'],'Legt zuerst ein etcd-Backup an, also eine Sicherung des Cluster-Zustands.'],
 ['storage','Zertifikate, Infra und Storage neu einstellen',['storage'],'Läuft direkt los, ohne ▶.'],
+['operators','Operatoren und GitOps einrichten',['operators'],'Läuft direkt los, ohne ▶.'],
 ['destroy','Alle VMs des Clusters löschen',['▶ destroy'],'Nur wenn CONFIRM_DESTROY den Clusternamen enthält. Nicht umkehrbar.']];
 $('flow').innerHTML=F.map(([n,d,j,t])=>`<div class="row"><div><h3>${n}</h3><p>${d}</p></div><div><div class="chain">${j.map(x=>`<i class="${x[0]=='▶'?'m':''}">${x}</i>`).join('<span aria-hidden="true">→</span>')}</div><p style="margin-top:8px">${t}</p></div></div>`).join('');
 const P=[['Vorbereiten',[['cluster_config','lädt die Cluster-Datei, baut die Knotenliste'],['vault_secrets','holt Geheimnisse aus Vault'],['helper','richtet Load Balancer und Webserver ein, falls eingetragen'],['prerequisites','prüft Pflichtwerte und DNS'],['tools','lädt openshift-install und oc'],['install_config','schreibt die Bauanleitung install-config.yaml'],['ignition','erzeugt daraus die Startdateien der VMs']]],
 ['Bauen',[['terraform','klont Bootstrap, Master, Infra und Worker'],['bootstrap','wartet, bis die Master übernehmen'],['helper','nimmt Bootstrap aus dem Load Balancer'],['terraform','löscht die Bootstrap-VM'],['csr_approve','bestätigt die Ausweise (CSRs) der neuen Knoten'],['install_complete','wartet auf den fertigen Cluster, legt Zugangsdaten in Vault ab']]],
-['Einrichten',[['certificates','setzt ein eigenes Zertifikat ein, falls gewünscht'],['infra_nodes','verlegt Router, Registry und Monitoring auf Infra-Knoten'],['storage','stellt thin-csi und die Registry ein und testet ein Volume']]],
+['Einrichten',[['certificates','setzt ein eigenes Zertifikat ein, falls gewünscht'],['infra_nodes','verlegt Router, Registry und Monitoring auf Infra-Knoten'],['storage','stellt thin-csi und die Registry ein und testet ein Volume'],['operators','installiert OpenShift GitOps und weitere gewählte Operatoren'],['gitops','verbindet Argo CD mit GitLab, das die Anwendungen ausrollt']]],
 ['Später im Betrieb',[['node_scale','vergleicht Datei und Cluster, ergänzt oder entfernt Knoten'],['cluster_upgrade','prüft die Gesundheit und führt das Update durch']]]];
 $('ph').innerHTML=P.map(([t,r])=>`<div><h3>${t}</h3><dl>${r.map(([a,b])=>`<dt><code>${a}</code></dt><dd>${b}</dd>`).join('')}</dl></div>`).join('');
 }</script></body></html>

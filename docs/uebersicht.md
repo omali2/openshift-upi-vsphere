@@ -67,10 +67,11 @@ wird. Alle Adressen sind private IPs und Beispielwerte.
 
 | Aktion | Zweck | Jobs |
 |---|---|---|
-| `install` | Cluster neu bauen | `prepare` → `plan` → ▶ `install` → `storage` |
+| `install` | Cluster neu bauen | `prepare` → `plan` → ▶ `install` → `storage` → `operators` |
 | `scale` | Knoten ergänzen oder entfernen | `scale-plan` → ▶ `scale` |
 | `upgrade` | OpenShift aktualisieren | `upgrade-check` → ▶ `upgrade` |
 | `storage` | Zertifikate, Infra und Storage neu einstellen | `storage` (läuft direkt) |
+| `operators` | Operatoren und GitOps einrichten | `operators` (läuft direkt) |
 | `destroy` | Alle VMs des Clusters löschen | ▶ `destroy` |
 
 `install` muss innerhalb von 23 Stunden nach `prepare` starten, sonst sind die
@@ -97,6 +98,8 @@ Das Drehbuch ist `ansible/site.yml`, jede Rolle ein Ordner in `ansible/roles/`.
 14. `certificates`: setzt ein eigenes Zertifikat ein, falls gewünscht
 15. `infra_nodes`: verlegt Router, Registry und Monitoring auf Infra-Knoten
 16. `storage`: stellt `thin-csi` und die Registry ein
+17. `operators`: installiert OpenShift GitOps und weitere gewählte Operatoren
+18. `gitops`: verbindet Argo CD mit GitLab, siehe [gitops.md](gitops.md)
 
 Später im Betrieb: `node_scale` (Knoten ergänzen oder entfernen) und
 `cluster_upgrade` (Update).

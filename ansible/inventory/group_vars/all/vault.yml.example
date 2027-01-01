@@ -6,3 +6,11 @@ vault_vsphere_password: "CHANGE_ME"
 
 # Alternativ zu ocp_pull_secret_file, als einzeiliges JSON:
 vault_ocp_pull_secret: ''
+
+# GitLab-Zugang für GitOps, Bedeutung der Felder siehe docs/gitops.md
+# vault_gitlab_url: "https://gitlab.example.com"
+# vault_gitlab_repo_url: "https://gitlab.example.com/team/gitops.git"
+# vault_gitlab_group: "team/anwendungen"
+# vault_gitlab_username: "argocd"
+# vault_gitlab_token: "CHANGE_ME"
+# vault_gitlab_pull_secret: '{"auths": {"registry.example.com": {"auth": "CHANGE_ME"}}}'

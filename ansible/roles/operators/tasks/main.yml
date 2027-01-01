@@ -1,0 +1,77 @@
+---
+# Installiert die Operatoren aus ocp_operators über den Operator Lifecycle Manager.
+# Einstellungen je Operator: ocp_operator_catalog bzw. ocp_operator_catalog_extra.
+# Ein Operator, der aus der Liste gestrichen wird, bleibt im Cluster installiert.
+- name: Operatorliste zusammenstellen
+  ansible.builtin.set_fact:
+    _oc: "{{ ocp_bin_dir }}/oc"
+    _kube_env:
+      KUBECONFIG: "{{ ocp_install_dir }}/auth/kubeconfig"
+    _operators: >-
+      {%- set result = [] -%}
+      {%- set catalog = ocp_operator_catalog | combine(ocp_operator_catalog_extra) -%}
+      {%- for n in ocp_operators | unique -%}
+      {%- set _ = result.append({'name': n, 'namespace': 'openshift-operators', 'channel': '',
+                                 'source': 'redhat-operators', 'scope': 'all'} | combine(catalog[n] | default({}, true))) -%}
+      {%- endfor -%}
+      {{ result }}
+
+- name: Vorhandene OperatorGroups ermitteln
+  ansible.builtin.command: "{{ _oc }} -n {{ item }} get operatorgroups.operators.coreos.com -o name"
+  environment: "{{ _kube_env }}"
+  loop: "{{ _operators | map(attribute='namespace') | unique | list }}"
+  register: _ogs
+  changed_when: false
+
+# Zwei OperatorGroups in einem Namespace blockieren jeden Operator darin.
+# Eine vorhandene (z. B. über die Weboberfläche angelegt) wird deshalb benutzt.
+- name: Operatoren anfordern
+  ansible.builtin.command:
+    cmd: "{{ _oc }} apply -f -"
+    stdin: "{{ lookup('ansible.builtin.template', 'operator.yaml.j2') }}"
+  vars:
+    op: "{{ item }}"
+    _own_og: "operatorgroup.operators.coreos.com/{{ item.namespace }}"
+    _found_ogs: "{{ (_ogs.results | selectattr('item', 'eq', item.namespace) | first).stdout_lines }}"
+    _create_og: "{{ _found_ogs | length == 0 or _own_og in _found_ogs }}"
+  environment: "{{ _kube_env }}"
+  loop: "{{ _operators }}"
+  loop_control:
+    label: "{{ item.name }} ({{ item.namespace }})"
+  register: _op
+  changed_when: "'created' in _op.stdout or 'configured' in _op.stdout"
+
+- name: Warten, bis die Operatoren bereit sind
+  block:
+    - name: Installation prüfen (bis 20 Minuten je Operator)
+      ansible.builtin.shell: |
+        set -o pipefail
+        csv=$({{ _oc }} -n {{ item.namespace }} get subscriptions.operators.coreos.com {{ item.name }} -o jsonpath='{.status.installedCSV}')
+        [ -n "$csv" ] && {{ _oc }} -n {{ item.namespace }} get clusterserviceversions.operators.coreos.com "$csv" -o jsonpath='{.status.phase}'
+      args:
+        executable: /bin/bash
+      environment: "{{ _kube_env }}"
+      loop: "{{ _operators }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: _csv
+      until: _csv.rc == 0 and _csv.stdout == 'Succeeded'
+      retries: 60
+      delay: 20
+      changed_when: false
+  rescue:
+    - name: Ursache ermitteln
+      ansible.builtin.command: >-
+        {{ _oc }} -n {{ item.namespace }} get subscriptions.operators.coreos.com {{ item.name }}
+        -o jsonpath='{.metadata.name}: {.status.state} {range .status.conditions[*]}{.type}={.status} {.message}; {end}'
+      environment: "{{ _kube_env }}"
+      loop: "{{ _operators }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: _why
+      changed_when: false
+      failed_when: false
+
+    - name: Operator wurde nicht fertig
+      ansible.builtin.fail:
+        msg: "{{ ['Mindestens ein Operator wurde nicht bereit. Name, Channel und Katalogquelle prüfen.'] + (_why.results | map(attribute='stdout') | list) }}"

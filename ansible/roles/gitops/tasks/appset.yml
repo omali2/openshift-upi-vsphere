@@ -1,0 +1,95 @@
+---
+- name: GitLab-Angaben prüfen
+  ansible.builtin.include_tasks: check.yml
+
+- name: Warten, bis Argo CD läuft
+  ansible.builtin.command: "{{ _oc }} -n openshift-gitops get argocds.argoproj.io openshift-gitops -o jsonpath='{.status.phase}'"
+  environment: "{{ _kube_env }}"
+  register: _argocd
+  until: _argocd.stdout == "Available"
+  retries: 45
+  delay: 20
+  changed_when: false
+
+- name: Argo CD vertraut der CA von GitLab
+  ansible.builtin.command:
+    cmd: "{{ _oc }} -n openshift-gitops patch configmap argocd-tls-certs-cm --type merge --patch-file /dev/stdin"
+    stdin: "{{ {'data': {_gitlab_base | urlsplit('hostname'): gitlab_ca_cert | trim ~ '\n'}} | to_json }}"
+  environment: "{{ _kube_env }}"
+  register: _ca
+  changed_when: "'no change' not in _ca.stdout"
+  when: gitlab_ca_cert | length > 0
+
+- name: GitLab-Zugang für Argo CD
+  ansible.builtin.command:
+    cmd: "{{ _oc }} apply -f -"
+    stdin: "{{ lookup('ansible.builtin.template', 'gitlab-access.yaml.j2') }}"
+  environment: "{{ _kube_env }}"
+  register: _access
+  changed_when: "'created' in _access.stdout or 'configured' in _access.stdout"
+  no_log: true
+
+- name: AppProject und ApplicationSet anlegen
+  ansible.builtin.command:
+    cmd: "{{ _oc }} apply -f -"
+    stdin: "{{ lookup('ansible.builtin.template', 'applicationset.yaml.j2') }}"
+  environment: "{{ _kube_env }}"
+  register: _appset
+  changed_when: "'created' in _appset.stdout or 'configured' in _appset.stdout"
+
+# Der Controller entfernt die Annotation nach einer erfolgreichen Abfrage. Nach
+# einem Fehler bleibt sie stehen und wirkt erst wieder, wenn sie neu gesetzt wird.
+- name: GitLab sofort abfragen
+  ansible.builtin.command: >-
+    {{ _oc }} -n openshift-gitops annotate applicationsets.argoproj.io {{ ocp_gitops_name }}
+    argocd.argoproj.io/application-set-refresh{{ item }} --overwrite
+  environment: "{{ _kube_env }}"
+  loop: ["-", "=true"]
+  changed_when: false
+
+- name: Warten, bis Argo CD die Anwendungen in GitLab gefunden hat
+  ansible.builtin.command: "{{ _oc }} -n openshift-gitops get applicationsets.argoproj.io {{ ocp_gitops_name }} -o json"
+  environment: "{{ _kube_env }}"
+  register: _state
+  vars:
+    _obj: "{{ _state.stdout | default('{}', true) | from_json }}"
+    _error: "{{ _obj.status.conditions | default([]) | selectattr('type', 'eq', 'ErrorOccurred') | list }}"
+  until:
+    - _state.rc == 0
+    - "'argocd.argoproj.io/application-set-refresh' not in _obj.metadata.annotations"
+    - _error | map(attribute='status') | list == ['False']
+  retries: 20
+  delay: 15
+  changed_when: false
+  failed_when: false
+
+- name: Verbindung zu GitLab muss funktionieren
+  ansible.builtin.assert:
+    that: _error | map(attribute='status') | list == ['False']
+    fail_msg: >-
+      Argo CD kann GitLab nicht auswerten:
+      {{ _error | map(attribute='message') | join(' ') or 'keine Antwort des ApplicationSet-Controllers' }}
+      Hilfe zu Token, Adresse und CA steht in docs/gitops.md.
+    quiet: true
+  vars:
+    _obj: "{{ _state.stdout | default('{}', true) | from_json }}"
+    _error: "{{ _obj.status.conditions | default([]) | selectattr('type', 'eq', 'ErrorOccurred') | list }}"
+
+- name: Gefundene Anwendungen
+  ansible.builtin.command: >-
+    {{ _oc }} -n openshift-gitops get applications.argoproj.io
+    -l ocp-gitops/applicationset={{ ocp_gitops_name }}
+    -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}'
+  environment: "{{ _kube_env }}"
+  register: _apps
+  changed_when: false
+
+- name: GitOps-Übersicht
+  ansible.builtin.debug:
+    msg:
+      - "Argo CD: https://openshift-gitops-server-openshift-gitops.apps.{{ ocp_cluster_name }}.{{ ocp_base_domain }} (Anmeldung über OpenShift)"
+      - "Anwendungen: {{ _apps.stdout_lines | join(', ') or 'noch keine. Gesucht wird in ' ~ _where }}"
+  vars:
+    _where: >-
+      {{ gitlab_repo_url ~ ', Ordner ' ~ ocp_gitops_repo_path if _gitops_source == 'repo'
+         else 'allen Repositories der Gruppe ' ~ gitlab_group ~ ' mit Ordner ' ~ ocp_gitops_group_path }}

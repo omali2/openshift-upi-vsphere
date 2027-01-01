@@ -1,0 +1,111 @@
+# Rahmen für alle Anwendungen aus GitLab: nur diese Quelle, keine
+# System-Namespaces, keine clusterweiten Objekte außer Namespaces.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: {{ ocp_gitops_name }}
+  namespace: openshift-gitops
+spec:
+  description: Anwendungen aus GitLab
+  sourceRepos:
+{% if _gitops_source == 'repo' %}
+  - {{ gitlab_repo_url | to_json }}
+{% else %}
+  - {{ (_gitlab_base ~ '/' ~ gitlab_group.strip('/') ~ '/**') | to_json }}
+{% endif %}
+  destinations:
+  - server: https://kubernetes.default.svc
+    namespace: "*"
+{% for ns in ocp_gitops_denied_namespaces %}
+  - server: https://kubernetes.default.svc
+    namespace: {{ ('!' ~ ns) | to_json }}
+{% endfor %}
+  clusterResourceWhitelist:
+  - group: ""
+    kind: Namespace
+---
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: {{ ocp_gitops_name }}
+  namespace: openshift-gitops
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+{% if _gitops_source == 'repo' %}
+  # Ein GitOps-Repository: jeder Ordner ist eine Anwendung
+  - git:
+      repoURL: {{ gitlab_repo_url | to_json }}
+      revision: {{ ocp_gitops_revision | to_json }}
+      directories:
+      - path: {{ ocp_gitops_repo_path | to_json }}
+      requeueAfterSeconds: {{ ocp_gitops_interval }}
+{% else %}
+  # GitLab-Gruppe: jedes Repository mit dem Ordner ist eine Anwendung
+  - scmProvider:
+      cloneProtocol: https
+      gitlab:
+        api: {{ (_gitlab_base ~ '/') | to_json }}
+        group: {{ gitlab_group.strip('/') | to_json }}
+        includeSubgroups: true
+        includeSharedProjects: false
+        allBranches: false
+        tokenRef:
+          secretName: gitlab-api-token
+          key: token
+{% if gitlab_ca_cert | length > 0 %}
+        caRef:
+          configMapName: argocd-tls-certs-cm
+          key: {{ _gitlab_base | urlsplit('hostname') | to_json }}
+{% endif %}
+      filters:
+      - pathsExist: [{{ ocp_gitops_group_path | to_json }}]
+      requeueAfterSeconds: {{ ocp_gitops_interval }}
+{% endif %}
+  syncPolicy:
+    # true: verschwindet eine Anwendung aus GitLab, bleiben ihre Objekte im Cluster
+    preserveResourcesOnDeletion: {{ (not ocp_gitops_delete_removed_apps | bool) | to_json }}
+  template:
+    metadata:
+{% if _gitops_source == 'repo' %}
+      name: {% raw %}'{{ .path.basenameNormalized }}'{% endraw %}
+
+{% else %}
+      name: {% raw %}'{{ normalize .repository }}'{% endraw %}
+
+{% endif %}
+      labels:
+        ocp-gitops/applicationset: {{ ocp_gitops_name }}
+    spec:
+      project: {{ ocp_gitops_name }}
+      source:
+{% if _gitops_source == 'repo' %}
+        repoURL: {{ gitlab_repo_url | to_json }}
+        targetRevision: {{ ocp_gitops_revision | to_json }}
+        path: {% raw %}'{{ .path.path }}'{% endraw %}
+
+{% else %}
+        repoURL: {% raw %}'{{ .url }}'{% endraw %}
+
+        targetRevision: {% raw %}'{{ .branch }}'{% endraw %}
+
+        path: {{ ocp_gitops_group_path | to_json }}
+{% endif %}
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: {{ "'{{ .path.basenameNormalized }}'" if _gitops_source == 'repo' else "'{{ normalize .repository }}'" }}
+      syncPolicy:
+        automated:
+          prune: {{ ocp_gitops_prune | bool | to_json }}
+          selfHeal: {{ ocp_gitops_self_heal | bool | to_json }}
+        syncOptions:
+        - CreateNamespace=true
+        # Das Label gibt Argo CD die nötigen Rechte im Namespace der Anwendung
+        managedNamespaceMetadata:
+          labels:
+            argocd.argoproj.io/managed-by: openshift-gitops
+        # Die Rechte entstehen kurz nach dem Namespace, daher Wiederholungen
+        retry:
+          limit: 10
+          backoff: { duration: 10s, factor: 2, maxDuration: 3m }

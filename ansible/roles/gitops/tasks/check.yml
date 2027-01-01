@@ -1,0 +1,33 @@
+---
+# Prüft die GitLab-Angaben und leitet Adressen ab. Ändert nichts.
+# Läuft auch ganz am Anfang der Installation, damit ein fehlender Eintrag in
+# Vault nicht erst nach Stunden auffällt.
+- name: GitLab-Angaben auswerten
+  ansible.builtin.set_fact:
+    _gitops_source: >-
+      {{ ocp_gitops_source if ocp_gitops_source != 'auto'
+         else ('repo' if gitlab_repo_url | length > 0 else 'group') }}
+    _gitlab_base: >-
+      {{ (gitlab_url or gitlab_repo_url | regex_search('^https?://[^/]+') or '') | trim | regex_replace('/+$', '') }}
+
+- name: GitLab-Angaben müssen vollständig sein
+  ansible.builtin.assert:
+    that:
+      - _gitops_source in ['repo', 'group']
+      - _gitlab_base is match('^https?://[^/@]+')
+      - gitlab_token | length > 0
+      - _gitops_source != 'group' or gitlab_group | length > 0
+      - _gitops_source != 'repo' or gitlab_repo_url is match('^https?://[^/@]+/.+')
+      - _gitops_source != 'repo' or gitlab_repo_url.startswith(_gitlab_base ~ '/')
+    fail_msg: >-
+      GitOps braucht Angaben zu GitLab (in Vault, siehe docs/gitops.md).
+      Gefunden: gitlab_url={{ 'ja' if gitlab_url else 'nein' }},
+      gitlab_repo_url={{ 'ja' if gitlab_repo_url else 'nein' }},
+      gitlab_group={{ 'ja' if gitlab_group else 'nein' }},
+      gitlab_token={{ 'ja' if gitlab_token else 'nein' }}.
+      Nötig sind gitlab_token und entweder gitlab_repo_url (ein GitOps-Repository)
+      oder gitlab_url und gitlab_group (alle Repositories einer Gruppe). Die Adressen
+      beginnen mit https:// und enthalten keinen Benutzer; gitlab_repo_url muss unter
+      gitlab_url liegen. Heißen die Felder in Vault anders: ocp_gitlab_vault_keys anpassen.
+      Ohne GitOps-Anwendungen: ocp_gitops_enabled: false
+    quiet: true

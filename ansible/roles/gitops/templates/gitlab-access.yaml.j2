@@ -1,0 +1,26 @@
+# Zugang für alle Repositories unter dieser Adresse (git clone über HTTPS)
+apiVersion: v1
+kind: Secret
+metadata:
+  name: gitlab-repo-creds
+  namespace: openshift-gitops
+  labels:
+    argocd.argoproj.io/secret-type: repo-creds
+data:
+  type: {{ "git" | b64encode }}
+  url: {{ (_gitlab_base ~ '/') | b64encode }}
+  username: {{ gitlab_username | b64encode }}
+  password: {{ gitlab_token | b64encode }}
+{% if _gitops_source == 'group' %}
+---
+# Zugang zur GitLab-API (Suche nach Repositories in der Gruppe)
+apiVersion: v1
+kind: Secret
+metadata:
+  name: gitlab-api-token
+  namespace: openshift-gitops
+  labels:
+    argocd.argoproj.io/secret-type: scm-creds
+data:
+  token: {{ gitlab_token | b64encode }}
+{% endif %}

@@ -5,6 +5,7 @@
 #   ansible-playbook site.yml -e cluster=dev --tags prereq
 #   ansible-playbook site.yml -e cluster=dev --tags ignition,vms
 #   ansible-playbook site.yml -e cluster=dev --tags certs,infra,storage
+#   ansible-playbook site.yml -e cluster=dev --tags operators,gitops
 
 - name: 0 | Cluster-Konfiguration laden
   hosts: installer
@@ -27,6 +28,13 @@
 - name: 2 | Vorbereitung, Ignition, VMs, Bootstrap
   hosts: installer
   gather_facts: false
+  pre_tasks:
+    - name: GitLab-Angaben für GitOps prüfen
+      ansible.builtin.import_role:
+        name: gitops
+        tasks_from: check
+      when: ocp_gitops_enabled | bool
+      tags: [prereq]
   roles:
     - { role: prerequisites, tags: [prereq] }
     - { role: tools, tags: [prereq, tools] }
@@ -46,7 +54,7 @@
     - { role: cluster_config, tags: [always] }
     - helper
 
-- name: 4 | Bootstrap-VM löschen, CSRs, Installation abschließen, Infra, Storage
+- name: 4 | Bootstrap-VM löschen, CSRs, Installation abschließen, Infra, Storage, Operatoren
   hosts: installer
   gather_facts: false
   roles:
@@ -56,3 +64,5 @@
     - { role: certificates, tags: [certs] }
     - { role: infra_nodes, tags: [infra] }
     - { role: storage, tags: [storage] }
+    - { role: operators, tags: [operators] }
+    - { role: gitops, tags: [gitops] }
